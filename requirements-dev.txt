@@ -1,0 +1,3 @@
+-r requirements.txt
+# Test runner; keep aligned with project.optional-dependencies.test.
+pytest==9.0.2

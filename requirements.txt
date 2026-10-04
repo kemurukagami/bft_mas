@@ -1,0 +1,5 @@
+# Runtime ILP solver. Keep aligned with project.dependencies in pyproject.toml.
+# PyPI wheels include SCIP on supported platforms.
+pyscipopt==6.1.0
+# WGS84 geodesic distances from agent coordinates.
+geographiclib==2.1

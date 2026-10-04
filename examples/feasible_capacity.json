@@ -1,0 +1,322 @@
+{
+  "schema_version": 2,
+  "planning_time": "2026-09-28T12:00:00Z",
+  "skills": [
+    "compute"
+  ],
+  "agents": [
+    {
+      "agent_id": "a1",
+      "version": 1,
+      "skills": [
+        "compute"
+      ],
+      "capacity_slots": 1,
+      "available_slots": 1,
+      "modes": [
+        "direct",
+        "cft",
+        "bft"
+      ],
+      "executors": [
+        "pure-python-v1"
+      ],
+      "result_policies": [
+        "exact-v1"
+      ],
+      "location": {
+        "latitude": 0.0,
+        "longitude": 0.0
+      },
+      "public_identity": "agent-key-1",
+      "available": true,
+      "last_heartbeat": "2026-09-28T12:00:00Z"
+    },
+    {
+      "agent_id": "a2",
+      "version": 1,
+      "skills": [
+        "compute"
+      ],
+      "capacity_slots": 1,
+      "available_slots": 1,
+      "modes": [
+        "direct",
+        "cft",
+        "bft"
+      ],
+      "executors": [
+        "pure-python-v1"
+      ],
+      "result_policies": [
+        "exact-v1"
+      ],
+      "location": {
+        "latitude": 0.0,
+        "longitude": 0.001
+      },
+      "public_identity": "agent-key-2",
+      "available": true,
+      "last_heartbeat": "2026-09-28T12:00:00Z"
+    },
+    {
+      "agent_id": "a3",
+      "version": 1,
+      "skills": [
+        "compute"
+      ],
+      "capacity_slots": 1,
+      "available_slots": 1,
+      "modes": [
+        "direct",
+        "cft",
+        "bft"
+      ],
+      "executors": [
+        "pure-python-v1"
+      ],
+      "result_policies": [
+        "exact-v1"
+      ],
+      "location": {
+        "latitude": 0.0,
+        "longitude": 0.002
+      },
+      "public_identity": "agent-key-3",
+      "available": true,
+      "last_heartbeat": "2026-09-28T12:00:00Z"
+    },
+    {
+      "agent_id": "a4",
+      "version": 1,
+      "skills": [
+        "compute"
+      ],
+      "capacity_slots": 1,
+      "available_slots": 1,
+      "modes": [
+        "direct",
+        "cft",
+        "bft"
+      ],
+      "executors": [
+        "pure-python-v1"
+      ],
+      "result_policies": [
+        "exact-v1"
+      ],
+      "location": {
+        "latitude": 0.0,
+        "longitude": 0.003
+      },
+      "public_identity": "agent-key-4",
+      "available": true,
+      "last_heartbeat": "2026-09-28T12:00:00Z"
+    },
+    {
+      "agent_id": "a5",
+      "version": 1,
+      "skills": [
+        "compute"
+      ],
+      "capacity_slots": 1,
+      "available_slots": 1,
+      "modes": [
+        "direct",
+        "cft",
+        "bft"
+      ],
+      "executors": [
+        "pure-python-v1"
+      ],
+      "result_policies": [
+        "exact-v1"
+      ],
+      "location": {
+        "latitude": 0.0,
+        "longitude": 0.004
+      },
+      "public_identity": "agent-key-5",
+      "available": true,
+      "last_heartbeat": "2026-09-28T12:00:00Z"
+    }
+  ],
+  "tasks": [
+    {
+      "task_id": "task-1",
+      "version": 1,
+      "required_skills": [
+        "compute"
+      ],
+      "input_ref": "inline:42",
+      "input_digest": "73475cb40a568e8da8a045ced110137e159f890ac4da883b6b17dc651b3a8049",
+      "budget": 100,
+      "deadline_at": "2026-09-28T12:00:01Z",
+      "allowed_modes": [
+        "bft"
+      ],
+      "fault_tolerance": 1,
+      "executor": "pure-python-v1",
+      "result_policy": "exact-v1"
+    },
+    {
+      "task_id": "task-2",
+      "version": 1,
+      "required_skills": [
+        "compute"
+      ],
+      "input_ref": "inline:42",
+      "input_digest": "73475cb40a568e8da8a045ced110137e159f890ac4da883b6b17dc651b3a8049",
+      "budget": 100,
+      "deadline_at": "2026-09-28T12:00:01Z",
+      "allowed_modes": [
+        "direct"
+      ],
+      "fault_tolerance": 0,
+      "executor": "pure-python-v1",
+      "result_policy": "exact-v1"
+    }
+  ],
+  "quotes": [
+    {
+      "task_id": "task-1",
+      "agent_id": "a1",
+      "version": 1,
+      "compute_cost": 10,
+      "communication_costs": {
+        "cft": 2,
+        "bft": 3
+      },
+      "execution_ms": 500,
+      "expires_at": "2026-09-28T12:01:00Z"
+    },
+    {
+      "task_id": "task-1",
+      "agent_id": "a2",
+      "version": 1,
+      "compute_cost": 10,
+      "communication_costs": {
+        "cft": 2,
+        "bft": 3
+      },
+      "execution_ms": 500,
+      "expires_at": "2026-09-28T12:01:00Z"
+    },
+    {
+      "task_id": "task-1",
+      "agent_id": "a3",
+      "version": 1,
+      "compute_cost": 10,
+      "communication_costs": {
+        "cft": 2,
+        "bft": 3
+      },
+      "execution_ms": 500,
+      "expires_at": "2026-09-28T12:01:00Z"
+    },
+    {
+      "task_id": "task-1",
+      "agent_id": "a4",
+      "version": 1,
+      "compute_cost": 10,
+      "communication_costs": {
+        "cft": 2,
+        "bft": 3
+      },
+      "execution_ms": 500,
+      "expires_at": "2026-09-28T12:01:00Z"
+    },
+    {
+      "task_id": "task-1",
+      "agent_id": "a5",
+      "version": 1,
+      "compute_cost": 10,
+      "communication_costs": {
+        "cft": 2,
+        "bft": 3
+      },
+      "execution_ms": 500,
+      "expires_at": "2026-09-28T12:01:00Z"
+    },
+    {
+      "task_id": "task-2",
+      "agent_id": "a1",
+      "version": 1,
+      "compute_cost": 10,
+      "communication_costs": {
+        "cft": 2,
+        "bft": 3
+      },
+      "execution_ms": 500,
+      "expires_at": "2026-09-28T12:01:00Z"
+    },
+    {
+      "task_id": "task-2",
+      "agent_id": "a2",
+      "version": 1,
+      "compute_cost": 10,
+      "communication_costs": {
+        "cft": 2,
+        "bft": 3
+      },
+      "execution_ms": 500,
+      "expires_at": "2026-09-28T12:01:00Z"
+    },
+    {
+      "task_id": "task-2",
+      "agent_id": "a3",
+      "version": 1,
+      "compute_cost": 10,
+      "communication_costs": {
+        "cft": 2,
+        "bft": 3
+      },
+      "execution_ms": 500,
+      "expires_at": "2026-09-28T12:01:00Z"
+    },
+    {
+      "task_id": "task-2",
+      "agent_id": "a4",
+      "version": 1,
+      "compute_cost": 10,
+      "communication_costs": {
+        "cft": 2,
+        "bft": 3
+      },
+      "execution_ms": 500,
+      "expires_at": "2026-09-28T12:01:00Z"
+    },
+    {
+      "task_id": "task-2",
+      "agent_id": "a5",
+      "version": 1,
+      "compute_cost": 10,
+      "communication_costs": {
+        "cft": 2,
+        "bft": 3
+      },
+      "execution_ms": 500,
+      "expires_at": "2026-09-28T12:01:00Z"
+    }
+  ],
+  "config": {
+    "credit_unit": "credit",
+    "distance_unit": "meter",
+    "lambda": {
+      "numerator": 1,
+      "denominator": 1000
+    },
+    "setup_ms": 10,
+    "agreement_ms": {
+      "direct": 0,
+      "cft": 100,
+      "bft": 200
+    },
+    "bound_provenance": "assumed",
+    "heartbeat_max_age_ms": 60000,
+    "generation_limit": 100000,
+    "solver_time_limit_ms": 30000,
+    "seed": 0,
+    "accept_feasible": false
+  }
+}

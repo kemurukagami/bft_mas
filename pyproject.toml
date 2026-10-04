@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bft-mas"
+version = "0.1.0"
+description = "Strict batch assignment for fault-tolerant agent committees"
+requires-python = ">=3.11"
+dependencies = ["pyscipopt==6.1.0", "geographiclib==2.1"]
+
+[project.optional-dependencies]
+test = ["pytest==9.0.2"]
+
+[project.scripts]
+bft-mas = "bft_mas.interfaces.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
