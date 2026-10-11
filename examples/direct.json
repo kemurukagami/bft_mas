@@ -1,9 +1,57 @@
 {
-  "schema_version": 2,
+  "schema_version": 4,
   "planning_time": "2026-09-28T12:00:00Z",
   "skills": [
     "compute"
   ],
+  "network": {
+    "regions": [
+      {
+        "name": "east",
+        "location": {
+          "latitude": 40.0,
+          "longitude": -75.0
+        }
+      },
+      {
+        "name": "west",
+        "location": {
+          "latitude": 37.0,
+          "longitude": -122.0
+        }
+      }
+    ],
+    "orchestrator_location": {
+      "latitude": 40.01,
+      "longitude": -75.02
+    },
+    "links": [
+      {
+        "between": [
+          "east",
+          "east"
+        ],
+        "message_price": 1,
+        "latency_ms": 2
+      },
+      {
+        "between": [
+          "east",
+          "west"
+        ],
+        "message_price": 4,
+        "latency_ms": 40
+      },
+      {
+        "between": [
+          "west",
+          "west"
+        ],
+        "message_price": 1,
+        "latency_ms": 2
+      }
+    ]
+  },
   "agents": [
     {
       "agent_id": "a1",
@@ -25,8 +73,8 @@
         "exact-v1"
       ],
       "location": {
-        "latitude": 0.0,
-        "longitude": 0.0
+        "latitude": 40.0,
+        "longitude": -75.0
       },
       "public_identity": "agent-key-1",
       "available": true,
@@ -52,8 +100,8 @@
         "exact-v1"
       ],
       "location": {
-        "latitude": 0.0,
-        "longitude": 0.001
+        "latitude": 37.02,
+        "longitude": -122.03
       },
       "public_identity": "agent-key-2",
       "available": true,
@@ -76,7 +124,11 @@
       ],
       "fault_tolerance": 0,
       "executor": "pure-python-v1",
-      "result_policy": "exact-v1"
+      "result_policy": "exact-v1",
+      "client_location": {
+        "latitude": 40.05,
+        "longitude": -75.05
+      }
     }
   ],
   "quotes": [
@@ -85,10 +137,6 @@
       "agent_id": "a1",
       "version": 1,
       "compute_cost": 10,
-      "communication_costs": {
-        "cft": 2,
-        "bft": 3
-      },
       "execution_ms": 500,
       "expires_at": "2026-09-28T12:01:00Z"
     },
@@ -97,32 +145,32 @@
       "agent_id": "a2",
       "version": 1,
       "compute_cost": 10,
-      "communication_costs": {
-        "cft": 2,
-        "bft": 3
-      },
       "execution_ms": 500,
       "expires_at": "2026-09-28T12:01:00Z"
     }
   ],
   "config": {
     "credit_unit": "credit",
-    "distance_unit": "meter",
-    "lambda": {
-      "numerator": 1,
-      "denominator": 1000
-    },
     "setup_ms": 10,
     "agreement_ms": {
-      "direct": 0,
-      "cft": 100,
-      "bft": 200
+      "direct": {
+        "0": 0
+      },
+      "cft": {
+        "0": 20,
+        "1": 50
+      },
+      "bft": {
+        "0": 40,
+        "1": 100
+      }
     },
     "bound_provenance": "assumed",
     "heartbeat_max_age_ms": 60000,
     "generation_limit": 100000,
     "solver_time_limit_ms": 30000,
     "seed": 0,
-    "accept_feasible": false
+    "accept_feasible": false,
+    "search": "auto"
   }
 }

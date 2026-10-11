@@ -3,6 +3,7 @@
 from dataclasses import dataclass, fields, is_dataclass
 from datetime import datetime
 from enum import StrEnum
+from functools import cached_property
 from hashlib import sha256
 import json
 from typing import Any
@@ -52,6 +53,7 @@ class AgentSpec:
     executors: frozenset[str]
     result_policies: frozenset[str]
     location: Location
+    region: str              # derived: the nearest region center
     public_identity: str
     available: bool
     last_heartbeat: datetime
@@ -70,6 +72,8 @@ class TaskSpec:
     fault_tolerance: int
     executor: str
     result_policy: str
+    client_location: Location
+    client_region: str       # derived: the nearest region center
 
 
 @dataclass(frozen=True)
@@ -78,32 +82,45 @@ class ExecutionQuote:
     agent_id: str
     version: int
     compute_cost: int
-    communication_costs: tuple[tuple[Mode, int], ...]
     execution_ms: int
     expires_at: datetime
 
 
 @dataclass(frozen=True)
-class Distance:
-    agent_a: str
-    agent_b: str
-    value: int
+class Link:
+    """Price and one-way latency bound of one message between two regions (region_a <= region_b)."""
+    region_a: str
+    region_b: str
+    message_price: int
+    latency_ms: int
+
+
+@dataclass(frozen=True)
+class Region:
+    name: str
+    location: Location       # the center that locations are assigned to
+
+
+@dataclass(frozen=True)
+class Network:
+    regions: tuple[Region, ...]
+    orchestrator_location: Location
+    orchestrator_region: str     # derived: the nearest region center
+    links: tuple[Link, ...]
 
 
 @dataclass(frozen=True)
 class Config:
     credit_unit: str
-    distance_unit: str
-    lambda_numerator: int
-    lambda_denominator: int
     setup_ms: int
-    agreement_ms: tuple[tuple[Mode, int], ...]
+    agreement_ms: tuple[tuple[Mode, tuple[tuple[int, int], ...]], ...]   # mode -> ((f, processing ms), ...)
     bound_provenance: str
     heartbeat_max_age_ms: int
     generation_limit: int
     solver_time_limit_ms: int
     seed: int
     accept_feasible: bool
+    search: str = "auto"     # "exact", "bounded", or "auto": exact up to generation_limit, bounded beyond
 
 
 @dataclass(frozen=True)
@@ -114,30 +131,40 @@ class PlanningSnapshot:
     agents: tuple[AgentSpec, ...]
     tasks: tuple[TaskSpec, ...]
     quotes: tuple[ExecutionQuote, ...]
-    distances: tuple[Distance, ...]
+    network: Network
     config: Config
-    estimator_version: str = "fixed-v1"
-    distance_estimator_version: str = "wgs84-geographiclib-2.1-nearest-meter-v1"
+    estimator_version: str = "protocol-v1"
+    region_estimator_version: str = "nearest-center-wgs84-geographiclib-2.1-v1"
 
-    @property
+    @cached_property
     def snapshot_id(self) -> str:
+        # Hashing serializes every record, so compute it once per snapshot object.
         return stable_id(self)
 
 
 @dataclass(frozen=True)
 class Candidate:
+    """One committee for one task. Costs are integer credits; the planner minimises total_cost.
+
+    agreement_cost is the planned cost of the consensus messages. For BFT it is the
+    primary-centric upper bound; actual_agreement_cost is the exact all-to-all cost.
+    """
     candidate_id: str
     task_id: str
     members: tuple[str, ...]
     mode: Mode
     f: int
+    leader: str
     compute_cost: int
+    orchestration_cost: int
+    agreement_cost: int
+    result_cost: int
     communication_cost: int
     total_cost: int
-    diameter: int
+    actual_agreement_cost: int
+    actual_total_cost: int
     latency_ms: int
     quote_references: tuple[tuple[str, str, int], ...]
-    scaled_objective: int
 
 
 @dataclass(frozen=True)
@@ -161,19 +188,12 @@ class GenerationResult:
 
 @dataclass(frozen=True)
 class Objective:
-    monetary_cost: int
-    diameter_sum: int
-    distance_penalty_numerator: int
-    distance_penalty_denominator: int
-    scaled_total: int
-    scale: int
+    planned_cost: int
+    actual_cost: int
 
 
-def objective(selected: tuple[Candidate, ...], config: Config) -> Objective:
-    cost = sum(c.total_cost for c in selected)
-    diameter = sum(c.diameter for c in selected)
-    p, q = config.lambda_numerator, config.lambda_denominator
-    return Objective(cost, diameter, p * diameter, q, q * cost + p * diameter, q)
+def objective(selected: tuple[Candidate, ...]) -> Objective:
+    return Objective(sum(c.total_cost for c in selected), sum(c.actual_total_cost for c in selected))
 
 
 @dataclass(frozen=True)
@@ -194,16 +214,26 @@ class SolveResult:
     status: str
     native_status: str | None = None
     plan: AssignmentPlan | None = None
-    scaled_bound: float | None = None
+    bound: float | None = None
     gap: float | None = None
     duration_ms: float = 0.0
     solver_version: str | None = None
     error: str | None = None
+    tie_break: str | None = None     # "LEXICOGRAPHIC" when the optimal plan is the one fixed by rule, else "INCOMPLETE"
+
+
+_FIELD_NAMES: dict[type, tuple[str, ...]] = {}
 
 
 def to_data(value: Any) -> Any:
+    kind = type(value)
+    if kind is str or kind is int or value is None or kind is bool:
+        return value
     if is_dataclass(value):
-        return {f.name: to_data(getattr(value, f.name)) for f in fields(value)}
+        names = _FIELD_NAMES.get(kind)
+        if names is None:
+            names = _FIELD_NAMES[kind] = tuple(f.name for f in fields(value))
+        return {name: to_data(getattr(value, name)) for name in names}
     if isinstance(value, datetime):
         return value.isoformat().replace("+00:00", "Z")
     if isinstance(value, (set, frozenset)):

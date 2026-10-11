@@ -1,0 +1,305 @@
+{
+  "catalog_schema_version": 1,
+  "credit_usd": 1e-06,
+  "time_percentile": 90,
+  "cost_basis": "mean",
+  "quote_validity_s": 3600,
+  "samples": 20000,
+  "seed": 0,
+  "notes": [
+    "Profiles and prices from published figures; see archive/docs/LATENCY_PROFILES.md for every source.",
+    "GPU-time billing assumes exclusive use of the node per request (share 1); batching would lower it."
+  ],
+  "nodes": [
+    {
+      "name": "llama8b-instruct-h100",
+      "ttft_ms": 6.4,
+      "prefill_ms_per_1k_tokens": 14.2,
+      "tpot_ms": 4.58,
+      "jitter_sigma": 0,
+      "output_tokens": {
+        "math": {
+          "kind": "exponential",
+          "mean": 553,
+          "max": 8192
+        },
+        "code": {
+          "kind": "exponential",
+          "mean": 877,
+          "max": 8192
+        }
+      },
+      "billing": {
+        "kind": "gpu_time",
+        "usd_per_gpu_hour": 4.29,
+        "source": "Lambda Cloud on-demand H100 SXM, upper end of US$3.99-4.29 per GPU-hour, retrieved 2026-10-05",
+        "gpus": 1
+      },
+      "source": "speed: NVIDIA NIM; output lengths: archive/docs/LATENCY_PROFILES.md section 2"
+    },
+    {
+      "name": "llama8b-instruct-l40s",
+      "ttft_ms": 3.6,
+      "prefill_ms_per_1k_tokens": 47.8,
+      "tpot_ms": 14.12,
+      "jitter_sigma": 0,
+      "output_tokens": {
+        "math": {
+          "kind": "exponential",
+          "mean": 553,
+          "max": 8192
+        },
+        "code": {
+          "kind": "exponential",
+          "mean": 877,
+          "max": 8192
+        }
+      },
+      "billing": {
+        "kind": "gpu_time",
+        "usd_per_gpu_hour": 1.861,
+        "gpus": 1,
+        "source": "AWS EC2 g6e.xlarge (1x L40S) on-demand, us-east-1, US$1.861/h, retrieved 2026-10-05"
+      },
+      "source": "speed: NVIDIA NIM; output lengths: archive/docs/LATENCY_PROFILES.md section 2"
+    },
+    {
+      "name": "llama70b-instruct-2xh100",
+      "ttft_ms": 9.2,
+      "prefill_ms_per_1k_tokens": 79.3,
+      "tpot_ms": 18.74,
+      "jitter_sigma": 0,
+      "output_tokens": {
+        "math": {
+          "kind": "exponential",
+          "mean": 553,
+          "max": 8192
+        },
+        "code": {
+          "kind": "exponential",
+          "mean": 877,
+          "max": 8192
+        }
+      },
+      "billing": {
+        "kind": "gpu_time",
+        "usd_per_gpu_hour": 4.29,
+        "source": "Lambda Cloud on-demand H100 SXM, upper end of US$3.99-4.29 per GPU-hour, retrieved 2026-10-05",
+        "gpus": 2
+      },
+      "source": "speed: NVIDIA NIM; output lengths: archive/docs/LATENCY_PROFILES.md section 2"
+    },
+    {
+      "name": "llama70b-instruct-4xh100",
+      "ttft_ms": 12.6,
+      "prefill_ms_per_1k_tokens": 40.3,
+      "tpot_ms": 13.88,
+      "jitter_sigma": 0,
+      "output_tokens": {
+        "math": {
+          "kind": "exponential",
+          "mean": 553,
+          "max": 8192
+        },
+        "code": {
+          "kind": "exponential",
+          "mean": 877,
+          "max": 8192
+        }
+      },
+      "billing": {
+        "kind": "gpu_time",
+        "usd_per_gpu_hour": 4.29,
+        "source": "Lambda Cloud on-demand H100 SXM, upper end of US$3.99-4.29 per GPU-hour, retrieved 2026-10-05",
+        "gpus": 4
+      },
+      "source": "speed: NVIDIA NIM; output lengths: archive/docs/LATENCY_PROFILES.md section 2"
+    },
+    {
+      "name": "r1distill8b-h100",
+      "ttft_ms": 6.4,
+      "prefill_ms_per_1k_tokens": 14.2,
+      "tpot_ms": 4.58,
+      "jitter_sigma": 0,
+      "output_tokens": {
+        "math": {
+          "kind": "exponential",
+          "mean": 2704,
+          "max": 32768
+        },
+        "code": {
+          "kind": "exponential",
+          "mean": 7737,
+          "max": 32768
+        }
+      },
+      "billing": {
+        "kind": "gpu_time",
+        "usd_per_gpu_hour": 4.29,
+        "source": "Lambda Cloud on-demand H100 SXM, upper end of US$3.99-4.29 per GPU-hour, retrieved 2026-10-05",
+        "gpus": 1
+      },
+      "source": "speed: NVIDIA NIM; output lengths: archive/docs/LATENCY_PROFILES.md section 2"
+    },
+    {
+      "name": "r1distill70b-2xh100",
+      "ttft_ms": 9.2,
+      "prefill_ms_per_1k_tokens": 79.3,
+      "tpot_ms": 18.74,
+      "jitter_sigma": 0,
+      "output_tokens": {
+        "math": {
+          "kind": "exponential",
+          "mean": 2704,
+          "max": 32768
+        },
+        "code": {
+          "kind": "exponential",
+          "mean": 7737,
+          "max": 32768
+        }
+      },
+      "billing": {
+        "kind": "gpu_time",
+        "usd_per_gpu_hour": 4.29,
+        "source": "Lambda Cloud on-demand H100 SXM, upper end of US$3.99-4.29 per GPU-hour, retrieved 2026-10-05",
+        "gpus": 2
+      },
+      "source": "speed: NVIDIA NIM; output lengths: archive/docs/LATENCY_PROFILES.md section 2"
+    },
+    {
+      "name": "r1distill70b-4xh100",
+      "ttft_ms": 12.6,
+      "prefill_ms_per_1k_tokens": 40.3,
+      "tpot_ms": 13.88,
+      "jitter_sigma": 0,
+      "output_tokens": {
+        "math": {
+          "kind": "exponential",
+          "mean": 2704,
+          "max": 32768
+        },
+        "code": {
+          "kind": "exponential",
+          "mean": 7737,
+          "max": 32768
+        }
+      },
+      "billing": {
+        "kind": "gpu_time",
+        "usd_per_gpu_hour": 4.29,
+        "source": "Lambda Cloud on-demand H100 SXM, upper end of US$3.99-4.29 per GPU-hour, retrieved 2026-10-05",
+        "gpus": 4
+      },
+      "source": "speed: NVIDIA NIM; output lengths: archive/docs/LATENCY_PROFILES.md section 2"
+    },
+    {
+      "name": "deepseek-v4flash-api",
+      "ttft_ms": 1010,
+      "prefill_ms_per_1k_tokens": 0,
+      "tpot_ms": 4.69,
+      "jitter_sigma": 0,
+      "output_tokens": {
+        "math": {
+          "kind": "exponential",
+          "mean": 553,
+          "max": 8192
+        },
+        "code": {
+          "kind": "exponential",
+          "mean": 960,
+          "max": 8192
+        }
+      },
+      "billing": {
+        "kind": "tokens",
+        "usd_per_m_input": 0.3,
+        "usd_per_m_output": 1.2,
+        "source": "DeepSeek API deepseek-flash (V4.1 Flash), peak cache-miss prices, retrieved 2026-10-05"
+      },
+      "source": "speed: Artificial Analysis, V4.1 Flash non-reasoning, 213 tokens/s, TTFT 1.01 s; output lengths: proxies (Llama-3.3-70B-Instruct math, DeepSeek-V3 LeetCode)"
+    },
+    {
+      "name": "deepseek-v4pro-api",
+      "ttft_ms": 1970,
+      "prefill_ms_per_1k_tokens": 0,
+      "tpot_ms": 11.83,
+      "jitter_sigma": 0,
+      "output_tokens": {
+        "math": {
+          "kind": "exponential",
+          "mean": 2704,
+          "max": 32768
+        },
+        "code": {
+          "kind": "exponential",
+          "mean": 7737,
+          "max": 32768
+        }
+      },
+      "billing": {
+        "kind": "tokens",
+        "usd_per_m_input": 1.32,
+        "usd_per_m_output": 3.96,
+        "source": "DeepSeek API deepseek-v4-pro, peak cache-miss prices, retrieved 2026-10-05"
+      },
+      "source": "speed: Artificial Analysis, V4 Pro reasoning, about 85 tokens/s, TTFT up to 1.97 s; output lengths: proxies (DeepSeek-R1 MATH500 and LeetCode)"
+    }
+  ],
+  "agents": [
+    {
+      "agent_id": "a1",
+      "node": "llama8b-instruct-h100"
+    },
+    {
+      "agent_id": "a2",
+      "node": "llama8b-instruct-l40s"
+    },
+    {
+      "agent_id": "a3",
+      "node": "llama70b-instruct-2xh100"
+    },
+    {
+      "agent_id": "a4",
+      "node": "llama70b-instruct-4xh100"
+    },
+    {
+      "agent_id": "a5",
+      "node": "r1distill8b-h100"
+    },
+    {
+      "agent_id": "a6",
+      "node": "r1distill70b-2xh100"
+    },
+    {
+      "agent_id": "a7",
+      "node": "r1distill70b-4xh100"
+    },
+    {
+      "agent_id": "a8",
+      "node": "deepseek-v4flash-api"
+    },
+    {
+      "agent_id": "a9",
+      "node": "deepseek-v4pro-api"
+    }
+  ],
+  "tasks": [
+    {
+      "task_id": "m1",
+      "prompt_tokens": 200
+    },
+    {
+      "task_id": "m2",
+      "prompt_tokens": 200
+    },
+    {
+      "task_id": "c1",
+      "prompt_tokens": 700
+    },
+    {
+      "task_id": "c2",
+      "prompt_tokens": 700
+    }
+  ]
+}

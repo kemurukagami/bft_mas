@@ -1,14 +1,46 @@
-"""Recompute selected assignments from the snapshot, without trusting estimates."""
+"""Recompute selected assignments from the snapshot, without trusting estimates.
+
+Costs are rebuilt from explicit message lists, not from the estimator's closed forms.
+"""
 
 from collections import Counter
-from itertools import combinations
 
 from bft_mas.candidates import candidate_id
 from bft_mas.domain import (
-    AssignmentPlan, Candidate, PlanningSnapshot, ValidationReport, committee_size, objective,
+    AssignmentPlan, Candidate, Mode, PlanningSnapshot, ValidationReport, committee_size, objective,
 )
+from bft_mas.estimators.geography import nearest_region
 from bft_mas.policies import eligibility_reason, remaining_microseconds
-from bft_mas.estimators.geography import distance_meters
+
+CLIENT, ORCHESTRATOR = object(), object()
+
+
+def _orchestration_messages(members):
+    """Submit, membership notice, then dispatch and completion for every member."""
+    messages = [(CLIENT, ORCHESTRATOR), (ORCHESTRATOR, CLIENT)]
+    for member in members:
+        messages += [(ORCHESTRATOR, member), (member, ORCHESTRATOR)]
+    return messages
+
+
+def _agreement_messages(mode, members, leader):
+    """Normal-case consensus messages: single-decree Paxos for CFT, PBFT for BFT."""
+    if mode == Mode.DIRECT:
+        return []
+    followers = [m for m in members if m != leader]
+    if mode == Mode.CFT:
+        messages = []
+        for follower in followers:    # prepare, promise, accept, accepted, decide
+            messages += [(leader, follower), (follower, leader), (leader, follower), (follower, leader), (leader, follower)]
+        return messages
+    messages = [(leader, backup) for backup in followers]                                 # pre-prepare
+    messages += [(backup, other) for backup in followers for other in members if other != backup]   # prepare
+    messages += [(member, other) for member in members for other in members if other != member]     # commit
+    return messages
+
+
+def _result_messages(mode, members, leader):
+    return [(member, CLIENT) for member in members] if mode == Mode.BFT else [(leader, CLIENT)]
 
 
 def validate_plan(plan: AssignmentPlan, snapshot: PlanningSnapshot) -> ValidationReport:
@@ -19,7 +51,10 @@ def validate_plan(plan: AssignmentPlan, snapshot: PlanningSnapshot) -> Validatio
     tasks = {t.task_id: t for t in snapshot.tasks}
     agents = {a.agent_id: a for a in snapshot.agents}
     quotes = {(q.task_id, q.agent_id): q for q in snapshot.quotes}
-    distances = {(d.agent_a, d.agent_b): d.value for d in snapshot.distances}
+    links = {}
+    for link in snapshot.network.links:
+        links[link.region_a, link.region_b] = links[link.region_b, link.region_a] = link
+    agreement_ms = {mode: dict(by_f) for mode, by_f in snapshot.config.agreement_ms}
     coverage = Counter(c.task_id for c in plan.selected)
     if coverage != Counter({task_id: 1 for task_id in tasks}):
         errors.append("EXACT_ONE_VIOLATION")
@@ -51,35 +86,77 @@ def validate_plan(plan: AssignmentPlan, snapshot: PlanningSnapshot) -> Validatio
             usage[member] += 1
         if invalid:
             continue
-        pairs = [tuple(sorted(pair)) for pair in combinations(members, 2)]
-        if any(pair not in distances for pair in pairs):
-            errors.append(f"{prefix}:UNKNOWN_TOPOLOGY")
+
+        # Regions are derived data: recompute them from coordinates and use only the recomputed values.
+        regions = snapshot.network.regions
+        located = {CLIENT: nearest_region(task.client_location, regions),
+                   ORCHESTRATOR: nearest_region(snapshot.network.orchestrator_location, regions),
+                   **{member: nearest_region(agents[member].location, regions) for member in members}}
+        if located != {CLIENT: task.client_region, ORCHESTRATOR: snapshot.network.orchestrator_region,
+                       **{member: agents[member].region for member in members}}:
+            errors.append(f"{prefix}:REGION_MISMATCH")
+        region = located.__getitem__
+        needed = set(located.values())
+        if any((a, b) not in links for a in needed for b in needed):
+            errors.append(f"{prefix}:NETWORK_INCOMPLETE")
             continue
+        if task.fault_tolerance not in agreement_ms.get(candidate.mode, {}):
+            errors.append(f"{prefix}:AGREEMENT_BOUND_MISSING")
+            continue
+
+        def price(messages):
+            return sum(links[region(src), region(dst)].message_price for src, dst in messages)
+
+        def delay(src, dst):
+            return links[region(src), region(dst)].latency_ms
+
         selected_quotes = [quotes[task.task_id, member] for member in members]
         compute = sum(q.compute_cost for q in selected_quotes)
-        communication = sum(dict(q.communication_costs).get(candidate.mode, 0) for q in selected_quotes)
-        cost = compute + communication
-        measured = [distance_meters(agents[a].location, agents[b].location) for a, b in pairs]
-        if any(distances[pair] != value for pair, value in zip(pairs, measured)):
-            errors.append(f"{prefix}:DISTANCE_METADATA_MISMATCH")
-        diameter = max(measured, default=0)
-        latency = snapshot.config.setup_ms + max(q.execution_ms for q in selected_quotes) + dict(snapshot.config.agreement_ms)[candidate.mode]
-        if cost > task.budget:
-            errors.append(f"{prefix}:OVER_BUDGET")
-        if latency * 1000 > remaining_microseconds(task, snapshot):
-            errors.append(f"{prefix}:DEADLINE_IMPOSSIBLE")
-        expected = Candidate(
-            candidate_id(snapshot_id, task.task_id, members, candidate.mode, task.fault_tolerance),
-            task.task_id, members, candidate.mode, task.fault_tolerance, compute, communication, cost,
-            diameter, latency, tuple((q.task_id, q.agent_id, q.version) for q in selected_quotes),
-            snapshot.config.lambda_denominator * cost + snapshot.config.lambda_numerator * diameter,
-        )
+        orchestration = price(_orchestration_messages(members))
+        dispatched = max(delay(ORCHESTRATOR, m) + q.execution_ms for m, q in zip(members, selected_quotes))
+        fixed_ms = snapshot.config.setup_ms + agreement_ms[candidate.mode][task.fault_tolerance]
+        remaining = remaining_microseconds(task, snapshot)
+        options = []    # (planned total, leader, rebuilt candidate) for every leader that qualifies
+        any_in_budget = any_in_time = False
+        for leader in (members[:1] if candidate.mode == Mode.DIRECT else members):
+            actual_agreement = price(_agreement_messages(candidate.mode, members, leader))
+            radius = max((delay(leader, m) for m in members if m != leader), default=0)
+            if candidate.mode == Mode.BFT:
+                # planned: the primary-centric upper bound on the all-to-all phases
+                agreement = 4 * (len(members) - 1) * price((leader, m) for m in members if m != leader)
+                network_ms = 5 * radius + max(delay(m, CLIENT) for m in members)
+            else:
+                agreement = actual_agreement
+                network_ms = (4 * radius if candidate.mode == Mode.CFT else 0) + delay(leader, CLIENT)
+            result = price(_result_messages(candidate.mode, members, leader))
+            communication = orchestration + agreement + result
+            total = compute + communication
+            latency = fixed_ms + dispatched + network_ms
+            any_in_budget |= total <= task.budget
+            any_in_time |= latency * 1000 <= remaining
+            if total <= task.budget and latency * 1000 <= remaining:
+                options.append((total, leader, Candidate(
+                    candidate_id(snapshot_id, task.task_id, members, candidate.mode, task.fault_tolerance),
+                    task.task_id, members, candidate.mode, task.fault_tolerance, leader, compute, orchestration,
+                    agreement, result, communication, total, actual_agreement,
+                    compute + orchestration + actual_agreement + result, latency,
+                    tuple((q.task_id, q.agent_id, q.version) for q in selected_quotes),
+                )))
+        if not options:
+            if not any_in_budget:
+                errors.append(f"{prefix}:OVER_BUDGET")
+            if not any_in_time:
+                errors.append(f"{prefix}:DEADLINE_IMPOSSIBLE")
+            if any_in_budget and any_in_time:
+                errors.append(f"{prefix}:NO_FEASIBLE_LEADER")
+            continue
+        expected = min(options, key=lambda option: option[:2])[2]    # cheapest leader, ties to the lowest ID
         rebuilt.append(expected)
         if candidate != expected:
             errors.append(f"{prefix}:CANDIDATE_METADATA_MISMATCH")
     for member, used in usage.items():
         if used > agents[member].available_slots:
             errors.append(f"{member}:CAPACITY_EXCEEDED")
-    if plan.objective != objective(tuple(rebuilt), snapshot.config):
+    if plan.objective != objective(tuple(rebuilt)):
         errors.append("OBJECTIVE_MISMATCH")
     return ValidationReport(not errors, tuple(errors))

@@ -1,27 +1,41 @@
 # BFT MAS assignment core
 
-Milestone 1 implements static batch planning for direct agents, CFT committees, and
-BFT committees. Every selected member must independently satisfy its task's skill
-and capability requirements. SCIP minimizes execution/communication cost plus a
-distance penalty while enforcing exactly one candidate per task and shared agent
-capacity.
+A static batch planner. Clients submit tasks to one orchestrator, which assigns each
+task to a single agent (direct), a crash-fault-tolerant committee (CFT, running Paxos),
+or a Byzantine committee (BFT, running PBFT). Every selected member must independently
+satisfy its task's skill and capability requirements. SCIP minimizes the total monetary
+cost, which is compute price plus the price of the protocol messages, while enforcing
+exactly one committee per task and shared agent capacity. Small batches are solved
+exactly; batches too large to enumerate are planned by a bounded search.
 
-See [the design](DESIGN.md) and [the milestone 1 implementation plan](MILESTONE_1_PLAN.md).
-This package selects assignments; worker execution and distributed consensus are
-later milestones.
+The package selects assignments and can execute one planned batch in a virtual-time
+simulation with a central result collector (see "Simulation"). Real workers, durable
+state, and the Paxos and PBFT protocols themselves are later milestones.
 
-[Milestone 2's implementation plan](MILESTONE_2_PLAN.md) records the next deliverable:
-one-batch virtual-time simulation with an integer-sum workload, in-memory slot
-holds, central vote collection, fault scripts, and JSON reports. It is **planned,
-not implemented**: `simulate` is not currently a command. Its separate input
-envelope will embed the existing planning scenario; the examples and CLI contracts
-below remain planning-only. Durable recovery is milestone 3 and distributed
-committee protocols are milestone 4.
+This file is the contract: input formats, commands, statuses, and output fields. The
+other documents:
 
-The [implementation slides](slides/README.md) show actual dataclass attributes,
-eligibility checks, candidate loops, and SCIP constraints corresponding to the
-original presentation. The current deliverable is the source-only LaTeX deck in
-[slides/milestone_1.tex](slides/milestone_1.tex).
+- [DESIGN.md](DESIGN.md): how the system works and why. The formal cost model, the
+  search methods, the simulator, experiment results, test coverage, and the roadmap.
+- [DECISIONS.md](DECISIONS.md): the current state, open questions, and every decision.
+- `archive/`: the earlier, longer documents (`archive/docs/`) and the first planner
+  (`archive/milestone1_diameter/`).
+
+Contents:
+
+| Section | What it covers |
+| --- | --- |
+| [Install and run](#install-and-run) | setup and the five commands |
+| [Examples](#examples) | the five planning scenarios and their expected results |
+| [Scenario conventions](#scenario-conventions) | the planning input format |
+| [Cost and latency model](#cost-and-latency-model) | what a committee costs and how long it takes |
+| [Search modes](#search-modes) | exact enumeration and the bounded search |
+| [Limits, statuses, and diagnostics](#limits-statuses-and-diagnostics) | statuses, exit codes, rejection reasons |
+| [Plan artifact structure](#plan-artifact-structure) | the output of `plan` |
+| [Simulation](#simulation) | `simulate`: input, timeline, faults, statuses, report |
+| [Quotes from a node catalog](#quotes-from-a-node-catalog) | `quote` |
+| [Regions from locations](#regions-from-locations) | `regions` |
+| [Python API](#python-api) | calling the planner and simulator from code |
 
 ## Install and run
 
@@ -33,25 +47,22 @@ conda create --name bft-mas python=3.13 pip -y
 conda run -n bft-mas python -m pip install -r requirements-dev.txt -e .
 conda run -n bft-mas bft-mas validate examples/bft_f1.json
 conda run -n bft-mas bft-mas plan examples/bft_f1.json
+conda run -n bft-mas bft-mas simulate examples/simulation/bft_f1.json
+conda run -n bft-mas bft-mas quote examples/simulation/priced_batch.json examples/catalogs/published_nodes.json
+conda run -n bft-mas bft-mas regions examples/feasible_capacity.json --max-width-km 150
 conda run -n bft-mas python -m pytest -q
 ```
 
-`requirements.txt` pins the runtime solver and geographic distance library;
-`requirements-dev.txt` includes both and
-pins pytest. For runtime-only installation, use `-r requirements.txt -e .` instead.
+`requirements.txt` pins the runtime solver, numpy, and GeographicLib;
+`requirements-dev.txt` includes them and pins pytest. For runtime-only installation, use `-r requirements.txt -e .` instead.
 These pin direct dependencies, not every transitive dependency. No environment
 activation is required when using `conda run -n bft-mas` above. Both
 `bft-mas` and `python -m bft_mas` invoke the CLI.
 
-The chosen ILP solver is **SCIP**, accessed through **PySCIPOpt 6.1.0**. It supports
-our binary model, limits, bounds/gaps, and model export. SCIP uses the
+The solver is **SCIP**, through **PySCIPOpt 6.1.0**. SCIP uses the
 [Apache 2.0 license](https://www.scipopt.org/scip/doc/html/LICENSE.php), and
 [PySCIPOpt wheels](https://pyscipopt.readthedocs.io/en/stable/install.html) include
 SCIP on supported platforms. The tested Linux wheel provides SCIP 10.0.1.
-Gurobi is another suitable solver, but its
-[bundled restricted license](https://support.gurobi.com/hc/en-us/articles/29682074018833-What-does-Restricted-license-for-non-production-use-only-mean)
-limits linear models to 2,000 variables and 2,000 constraints; our candidate pool
-can exceed that. No Gurobi adapter or license is required by this project.
 
 Save an inspectable JSON artifact and export the optimization model:
 
@@ -62,20 +73,28 @@ conda run -n bft-mas bft-mas plan examples/feasible_capacity.json \
 ```
 
 The JSON output contains the normalized snapshot, candidates, eligibility/filter
-diagnostics, estimated enumeration counts, solver metadata, selected plan, exact
-objective breakdown, and independent validation. Solver logs do not go to stdout.
+diagnostics, estimated enumeration counts, solver metadata, selected plan, cost
+breakdown, and independent validation. Solver logs do not go to stdout.
 Model export occurs only when a solver model is constructed; earlier generation
 limits or empty candidate pools produce JSON diagnostics without a model file.
 
 ## Examples
 
+All five use two regions, `east` (centered at 40°N 75°W) and `west` (37°N 122°W). The
+orchestrator and every client are located near the east center. A message costs 1
+credit within a region and 4 between regions; every agent quotes 10 credits of
+compute.
+
 | Scenario | Expected result |
 | --- | --- |
-| `direct.json` | One of two eligible agents; 10 credits |
-| `cft_f1.json` | Three members; 36 credits |
-| `bft_f1.json` | Four members; 52 credits |
+| `direct.json` | Agent a1 (east) is chosen over a2 (west); 15 credits |
+| `cft_f1.json` | Three members, leader a1; 49 credits |
+| `bft_f1.json` | Four members, primary a1; 90 credits planned, 78 actual |
 | `infeasible_capacity.json` | BFT needs all four free slots, leaving none for the simultaneous direct task |
-| `feasible_capacity.json` | A fifth agent permits both tasks; 62 credits total |
+| `feasible_capacity.json` | A fifth agent (west) takes the direct task; 114 credits planned, 102 actual |
+
+"Planned" and "actual" differ only for BFT committees (see the cost model below). Each
+example has a single best plan.
 
 The scenarios use an explicit fixed planning time. They remain reproducible even
 when run on a different calendar date. The planner does not read the wall clock
@@ -83,62 +102,67 @@ to enforce task deadlines, reserve capacity, or dispatch work.
 
 ## Scenario conventions
 
-A scenario is the complete configuration of one planning problem: agents, tasks,
-quotes, planning time, and planner settings. The nested `config` object contains
-only planner settings. Scenarios do not execute workers or simulate failures.
-Use the examples as complete JSON templates. Unknown fields, duplicate JSON keys,
-duplicate IDs/pairs, invalid references, and malformed values are errors.
+A scenario is the complete configuration of one planning problem: the region network,
+agents, tasks, quotes, planning time, and planner settings. Scenarios do not execute
+workers or simulate failures. Use the examples as complete JSON templates. Unknown
+fields, duplicate JSON keys, duplicate IDs/pairs, invalid references, and malformed
+values are errors.
 
-- `schema_version` is `2`. `skills` declares the skill vocabulary. Empty skill
+- `schema_version` is `4`. `skills` declares the skill vocabulary. Empty skill
   sets are allowed; each task's full required set must be contained in every member.
+- `network` describes where things are and what messages cost:
+  - `regions`: one record per region, for example a cloud region or metro area:
+    `{"name": "east", "location": {"latitude": 40.0, "longitude": -75.0}}`. The
+    location is the region's center. Names and centers must be distinct.
+  - `orchestrator_location`: where the orchestrator runs, as a latitude/longitude
+    object.
+  - `links`: one entry for **every unordered pair of regions, including each region
+    with itself**. Each entry is
+    `{"between": ["east", "west"], "message_price": 4, "latency_ms": 40}`:
+    the price of one message in credits and the one-way latency bound in ms. Both
+    are nonnegative integers. The order within `between` and of the list does not
+    matter.
+  - Both tables must satisfy the triangle inequality: a direct link may not be
+    dearer or slower than a detour through a third region, and a same-region value
+    may not exceed a round trip to another region. The BFT cost bound and the
+    latency estimate depend on this.
+- **Regions are derived from coordinates.** Every agent has a `location`, every task
+  a `client_location`, and the network an `orchestrator_location`. Each is assigned
+  to the region whose center is nearest by WGS84 surface distance (GeographicLib 2.1,
+  compared in whole meters, with equal distances going to the smallest region name).
+  The assigned regions appear in the output as `region`, `client_region`, and
+  `orchestrator_region`; they are not accepted as input. Latitude must be within
+  [-90, 90] and longitude within [-180, 180]; values must be finite JSON numbers,
+  not strings or booleans. Distance is used only for this assignment: prices and
+  latencies come from the link tables. The region centers and the link table can be
+  written by hand or derived from the parties' locations by clustering (see "Regions
+  from locations").
 - Agents carry static availability, heartbeat, capacity, free slots, supported
-  modes/executors/result policies, location, public identity, and version. Identity
-  strings must be distinct. This is manual static admission, not authentication.
-  Location is a coordinate object, for example
-  `"location": {"latitude": 40.7128, "longitude": -74.0060}` in decimal degrees.
-  Latitude must be within [-90, 90] and longitude within [-180, 180]; values must
-  be finite JSON numbers, not strings or booleans. Altitude is not modeled.
+  modes/executors/result policies, a `location`, public identity, and version.
+  Identity strings must be distinct. This is manual static admission, not
+  authentication. Agents in the same region are interchangeable for communication;
+  they differ only in their quotes.
 - Tasks carry a version, input reference and lowercase SHA-256 digest, integer
   budget, absolute deadline, allowed modes, nonnegative integer `fault_tolerance`,
-  executor, and result-policy identifier. Executor/policy identifiers are opaque
+  executor, result-policy identifier, and `client_location`, where the task was
+  sent from and its result returns to. Executor/policy identifiers are opaque
   strings matched against each agent's declared support; versioned names such as
   `exact-v1` are a naming convention, not an enforced format or loaded policy.
   The input digest is checked for SHA-256 hex syntax, not against fetched content:
-  milestone 1 does not fetch inputs, load executors/policies, or validate outputs.
+  the planner does not fetch inputs, load executors/policies, or validate outputs.
 - Supported mode names are `direct`, `cft`, and `bft`. Positive fault tolerance
   forbids allowing direct mode. If a task requires Byzantine protection, allow
   only BFT; allowing CFT explicitly authorizes the optimizer to choose it.
 - Quotes are unique per task/agent pair and contain integer compute credits,
-  per-mode communication credits, execution milliseconds, expiry, and version.
-  Missing or expired quotes exclude that pair. Committee communication prices
-  must be present; direct communication defaults to zero if omitted. A supplied
-  direct communication price is honored. Expiry means `expires_at <= planning_time`.
-- Pairwise distances are computed from coordinates using GeographicLib 2.1's
-  WGS84 shortest surface geodesic, then rounded to the nearest whole meter
-  (`floor(meters + 0.5)`). `config.distance_unit` must be `"meter"`.
-  Committee diameter is the maximum of these rounded distances; singleton
-  diameter is zero. Distinct agents may share a location, and distances below
-  half a meter round to zero. This is geographic distance, not road distance or
-  network latency. See the [GeographicLib API](https://geographiclib.sourceforge.io/html/python/code.html).
-  The loader derives every unordered pair once (quadratic time/storage) and
-  stores the resulting `distances` and `distance_estimator_version` in the
-  snapshot for inspection and hashing. Plan validation recomputes selected pairs
-  from coordinates and checks the cached values. Do not supply `distances` in
-  scenario input.
-  **Planned change (not implemented):** the diameter and `lambda` will be removed.
-  Communication will instead be priced per protocol message (PBFT for BFT, Paxos
-  for CFT), between the orchestrator, the committee, and the task's client, with a
-  new schema version. See [PENDING_CHANGES.md](PENDING_CHANGES.md) P4–P5.
-  Everything in this README describes the current diameter behavior.
+  execution milliseconds, expiry, and version. Missing or expired quotes exclude
+  that pair. Expiry means `expires_at <= planning_time`. Quotes no longer carry
+  communication prices: those come from the protocol and the network tables.
 - Timestamps require a timezone and are normalized to UTC. Deadlines must follow
   planning time; heartbeat timestamps cannot be in the future. Stale/unavailable
   agents cannot receive new assignments. Zero free slots are handled by the solver.
-- Durations are integer milliseconds. Latency is setup plus the maximum member
-  execution bound plus the configured mode agreement bound. These are scenario
-  inputs, with `assumed`, `measured`, or `guaranteed` provenance; provenance records
-  the supplier's assertion and does not independently establish a timing guarantee.
-  Agreement bounds must include all three modes and are fixed per mode, with no
-  automatic adjustment for committee size or `f`.
+- Durations are integer milliseconds. `bound_provenance` (`assumed`, `measured`, or
+  `guaranteed`) records the supplier's assertion about the latency table and the
+  agreement bounds; it does not independently establish a timing guarantee.
 
 The task batch must be nonempty; the agent list may be empty. Record versions are
 positive integers. Capacity is capped at `10^9`, free slots must be between zero
@@ -146,81 +170,192 @@ and capacity, and the seed must be between zero and `2147483647`. Boolean values
 are not accepted as integers. All time-based eligibility checks use the explicit
 `planning_time`, including deadline and quote-expiry checks.
 
-To migrate a version 1 scenario, set `schema_version` to `2`, replace each
-location string with a latitude/longitude object, remove the top-level
-`distances` array, and set `config.distance_unit` to `"meter"`. Reconsider lambda
-if the old distance unit was different: it now means credits per meter. Version 1
-inputs are rejected rather than interpreted with changed distance semantics.
-The example agents use synthetic equatorial coordinates spaced 0.001 degrees
-apart; the four-agent BFT example has diameter 334 meters.
+Schema versions 1 to 3 are rejected, not migrated.
 
 Required configuration:
 
 ```json
 {
   "credit_unit": "credit",
-  "distance_unit": "meter",
-  "lambda": {"numerator": 1, "denominator": 1000},
   "setup_ms": 10,
-  "agreement_ms": {"direct": 0, "cft": 100, "bft": 200},
+  "agreement_ms": {"direct": {"0": 0}, "cft": {"0": 20, "1": 50}, "bft": {"0": 40, "1": 100}},
   "bound_provenance": "assumed"
 }
 ```
+
+`agreement_ms[mode][f]` is the non-network processing time of the agreement step
+(signing, verifying, deciding) for that mode at fault tolerance `f`. Network time is
+computed separately. Every mode a task allows must have an entry for that task's
+`fault_tolerance`; modes no task uses may be omitted. Direct mode only has `"0"`.
 
 Optional configuration defaults:
 
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `heartbeat_max_age_ms` | 60000 | Maximum admitted heartbeat age, inclusive |
-| `generation_limit` | 100000 | Maximum groups examined across the whole batch |
+| `generation_limit` | 100000 | Maximum committees enumerated across the whole batch |
+| `search` | `auto` | `exact`, `bounded`, or `auto` (see "Search modes") |
 | `solver_time_limit_ms` | 30000 | SCIP solve limit; zero permits testing unresolved outcomes |
 | `seed` | 0 | SCIP randomization seed |
 | `accept_feasible` | false | Whether to accept a validated, limited incumbent |
 
-The rational weight is reduced before use. If lambda is `p/q`, the solver minimizes
-`q * monetary_cost + p * diameter`, summed over assignments. Monetary cost alone
-is compared with budgets. Artifacts report `scaled_total`, `scale`, monetary cost,
-sum of diameters, and the exact distance-penalty numerator/denominator. Coefficients
-and application checks use integer arithmetic. SCIP is a numerical solver: the
-adapter conservatively rejects batches whose sum of per-task maximum objective
-coefficients exceeds `10^12`. This is not a formal exact-arithmetic certificate.
+## Cost and latency model
+
+Each committee has a **leader**: the Paxos proposer for CFT, the PBFT primary for
+BFT, or the single agent for direct mode. The planner picks the leader. Costs and
+latencies describe the normal case: no leader failure, view change, or
+retransmission. **The leader is assumed never to be faulty.** Let `c` be the client's region and `o` the orchestrator's.
+
+**Messages counted for one task:**
+
+| Phase | Direct | CFT (Paxos), `n = 2f+1` | BFT (PBFT), `n = 3f+1` |
+| --- | --- | --- | --- |
+| Orchestration | client→orchestrator submit, orchestrator→client membership notice, then orchestrator→member dispatch and member→orchestrator completion for every member | same | same |
+| Agreement | none | prepare, promise, accept, accepted, decide: 5 messages between the leader and each follower | pre-prepare (`n−1`), prepare (`(n−1)²`), commit (`n(n−1)`) |
+| Result | agent→client | leader→client | every member→client |
+
+**Cost.** `total_cost = compute_cost + orchestration_cost + agreement_cost + result_cost`,
+where each message costs its link's `message_price`. Budgets and the objective use
+`total_cost`.
+
+For BFT, the exact agreement cost is 4 × the sum of message prices over all member
+pairs, whichever member is primary. The planner instead uses the upper bound
+`4(n−1) × (sum of prices from the primary to each other member)`. It never
+underestimates, and at the best primary it is below twice the exact cost. Each
+candidate reports both: `agreement_cost` and `total_cost` are planned, while
+`actual_agreement_cost` and `actual_total_cost` are exact. For direct and CFT
+committees the two are equal. Because budgets are checked against the planned cost,
+a BFT committee whose exact cost fits the budget can still be rejected.
+
+**Latency.** With `lat` the link latency and `exec_i` member `i`'s quoted
+`execution_ms`:
+
+```text
+direct:  setup_ms + lat(o, a) + exec_a + lat(a, c) + agreement_ms[direct][0]
+cft:     setup_ms + max_i(lat(o, i) + exec_i) + 4 × max_followers lat(leader, i) + lat(leader, c) + agreement_ms[cft][f]
+bft:     setup_ms + max_i(lat(o, i) + exec_i) + 5 × max_backups lat(primary, i) + max_i lat(i, c) + agreement_ms[bft][f]
+```
+
+The estimate is conservative: it waits for the slowest member, counts both Paxos
+round trips, and bounds PBFT's prepare and commit hops through the primary. A
+committee is eligible when the estimate fits the time remaining to its deadline;
+finishing exactly at the deadline is allowed.
+
+**Leader choice.** For each committee, the planner evaluates every member as leader
+and keeps the cheapest one that meets the deadline within budget, with ties going to
+the lowest agent ID. There is one candidate per (task, members, mode).
+
+**Objective.** SCIP minimizes the sum of `total_cost` over tasks. All arithmetic is in
+integers. SCIP is a numerical solver: the adapter conservatively rejects batches
+whose sum of per-task maximum candidate costs exceeds `10^12`. This is not a formal
+exact-arithmetic certificate.
+
+At `fault_tolerance = 0`, direct, CFT, and BFT committees are single agents with the
+same message cost; they remain separate candidates and differ only in
+`agreement_ms`. Tie-breaking (below) then picks the first allowed mode in name order:
+`bft`, `cft`, `direct`.
+
+**Equal-cost plans.** When several plans have the same optimal cost, the planner
+returns one fixed by rule, not whichever the solver found first. Tasks are taken in
+`task_id` order; for each, the planner picks the earliest candidate in that task's
+candidate list (ordered by mode name, then member IDs) that some optimal plan can
+still use, and keeps it for the remaining tasks. The result is the same for every
+solver seed and version. `solver.tie_break` is `LEXICOGRAPHIC` when this was done,
+and `INCOMPLETE` if the solver time limit ran out first, in which case the plan is
+optimal but not the one the rule defines. It is null without a proven optimum.
+Under the bounded search the rule applies to the pooled candidates.
+
+## Search modes
+
+Before building anything, generation counts every committee the batch could form:
+`C(eligible agents, committee size)` for each task and allowed mode. That count,
+`generation.estimated_groups`, decides how the batch is planned. `config.search`, or
+`--search` on the command line, selects the behavior:
+
+| `search` | Count within `generation_limit` | Count above it |
+| --- | --- | --- |
+| `auto` (default) | Exact enumeration | Bounded search |
+| `exact` | Exact enumeration | `GENERATION_LIMIT`: no candidates, no solver call |
+| `bounded` | Bounded search | Bounded search |
+
+**Exact enumeration** builds every committee, so the result is a proven optimum or a
+proof of infeasibility. `generation.status` is `COMPLETE`. It is exponential in
+committee size: 30 agents at `fault_tolerance = 2` already exceed the default limit.
+
+**The bounded search** builds a small pool of committees per task and lets SCIP choose
+among them:
+
+1. For each task, mode, and leader region, it finds the cheapest committee that
+   meets the deadline within budget. This step is exact: once the leader's region
+   is fixed, each member's cost is its compute price plus a per-region message
+   offset, so the best committee is the cheapest members across regions.
+2. It builds one greedy plan for the whole batch, taking the least flexible task
+   first and retrying with a stuck task moved to the front, and adds that plan's
+   committees to the pools.
+3. SCIP chooses one committee per task from the pools within capacity, and the
+   independent validator checks the plan as usual.
+
+`generation.status` is `BOUNDED` and `candidate_search_complete` is false. What a
+bounded result means:
+
+- A plan is valid and accepted, with `planning_status` `PLANNED` and `reason`
+  `BOUNDED_SEARCH`. It is the best plan over the pools, **not a proven optimum**.
+- If the pools contain no plan, the result is `UNRESOLVED` with `reason`
+  `BOUNDED_SEARCH_NO_PLAN`. This is **not** a proof of infeasibility.
+- If some task has no committee at all, the result is `INFEASIBLE` with
+  `NO_FEASIBLE_CANDIDATE`. That is a proof, because step 1 is exact. The bounded
+  search ignores agents with no free slot, so this also covers a task that only such
+  agents could serve; exact enumeration reports that case as
+  `BATCH_CAPACITY_INFEASIBLE`.
+
+Measured on small random batches where the optimum is known, the bounded search found
+a plan for 177 of 178 feasible batches, and 167 of those were optimal. How it works and
+what was measured: [DESIGN.md](DESIGN.md) §3.2 and §7.
 
 ## Limits, statuses, and diagnostics
 
-Generation computes every task/mode combination count before constructing any
-candidates. Counts include groups later rejected by topology, budget, or deadline.
-An excessive batch returns `GENERATION_LIMIT` without enumerating or invoking
-SCIP. Explicitly change the cap with `--generation-limit 200000`; bounded or
-sampled search is not implemented.
+Explicitly change the enumeration cap with `--generation-limit 200000`. Group counts
+include groups later rejected by budget or deadline.
 
-Agent rejection counts use the first exclusion reason for each agent/task/mode.
-Group rejection counts can include both cost and deadline failures for one group.
-`INSUFFICIENT_QUALIFIED_AGENTS` counts affected modes, not examined groups.
+Agent rejection counts use the first exclusion reason for each agent/task/mode:
+`UNAVAILABLE`, `STALE_HEARTBEAT`, `MISSING_SKILLS`, `UNSUPPORTED_MODE`,
+`UNSUPPORTED_EXECUTOR`, `UNSUPPORTED_RESULT_POLICY`, `MISSING_QUOTE`, or
+`EXPIRED_QUOTE`. Group rejection reasons are:
+
+| Reason | Meaning |
+| --- | --- |
+| `INSUFFICIENT_QUALIFIED_AGENTS` | Fewer eligible agents than the committee size. Counted once per mode, not per group. |
+| `OVER_BUDGET` | No leader keeps the committee within budget |
+| `DEADLINE_IMPOSSIBLE` | No leader meets the deadline |
+| `NO_FEASIBLE_LEADER` | Some leaders fit the budget and others meet the deadline, but none does both |
+
+A group can be counted under both `OVER_BUDGET` and `DEADLINE_IMPOSSIBLE`.
 On `GENERATION_LIMIT`, only preflight counts and agent exclusions are available;
-group rejections are empty because no groups have been examined.
+group rejections are empty because no groups have been examined. Under the bounded
+search, only `INSUFFICIENT_QUALIFIED_AGENTS` is reported, because groups are not
+enumerated.
 
 Planning status is separate from solver status:
 
 | Planning status | Meaning | Exit code |
 | --- | --- | --- |
-| `VALID` / `PLANNED` | Valid input / accepted independently validated plan | 0 |
+| `VALID` / `PLANNED` | Valid input / accepted independently validated plan. `reason` is `BOUNDED_SEARCH` when the plan came from the bounded search. | 0 |
 | `INVALID_INPUT` | Field-level input error | 2 |
-| `INFEASIBLE` | Complete search found an empty pool, or SCIP proved capacity conflict | 3 |
-| `GENERATION_LIMIT` | Enumeration did not begin | 4 |
-| `UNRESOLVED` | Solver limit without an accepted plan | 4 |
+| `INFEASIBLE` | Some task has no committee, or SCIP proved a capacity conflict over the complete enumeration | 3 |
+| `GENERATION_LIMIT` | `search` is `exact` and the batch exceeds the limit; enumeration did not begin | 4 |
+| `UNRESOLVED` | Solver limit without an accepted plan, or the bounded search found no plan | 4 |
 | `ERROR` | Solver, independent validation, numeric-range, or I/O failure | 5 |
 
 `validate` checks input structure and invariants; it does not prove feasibility or
 run candidate generation. Solver status is `OPTIMAL`, `FEASIBLE_LIMIT`,
 `INFEASIBLE`, `NO_SOLUTION_LIMIT`, or `ERROR`. `solver` is null when planning stops
 before the solver adapter (generation limit or an empty candidate pool). The
-adapter can return a non-null `ERROR` before SCIP starts, for example on excessive
-objective coefficients; `native_status` and `solver_version` can then be null.
+adapter can return a non-null `ERROR` before SCIP starts, for example on an excessive
+objective range; `native_status` and `solver_version` can then be null.
 A limited incumbent remains visible for inspection, but is accepted only
-with `accept_feasible: true` or `--accept-feasible`. Bounds use the scaled objective.
-Every accepted plan has passed independent membership, quote, topology, budget,
-deadline, capacity, and objective checks. Equal-cost optimal memberships need not
-be identical across solver versions.
+with `accept_feasible: true` or `--accept-feasible`.
+Every accepted plan has passed independent membership, quote, leader, cost, budget,
+deadline, capacity, and objective checks.
 
 Scenario processing emits JSON to stdout. `--output` additionally saves results
 that finish processing, including infeasible, unresolved, generation-limit, and
@@ -237,19 +372,440 @@ and the input scenario. Parent output directories must already exist.
 | --- | --- |
 | `planning_status`, `reason`, `accepted` | Application decision and diagnostic |
 | `snapshot_id`, `snapshot`, `software_version` | Full normalized planning input and identity |
-| `generation` | Batch status, preflight counts, limit, completeness, timing |
+| `generation` | Batch status (`COMPLETE`, `BOUNDED`, or `GENERATION_LIMIT`), preflight counts, limit, completeness, timing |
 | `generation.reports` | Per-task candidates, per-mode counts, agent/group exclusions |
-| `solver` | Adapter status, native status, bound/gap, version, timing, optional error |
-| `solver.plan` | Snapshot ID, selected candidates, exact objective breakdown |
+| `solver` | Adapter status, native status, bound/gap, version, timing, optional error, and `tie_break` |
+| `solver.plan` | Snapshot ID, selected candidates, and `objective` (`planned_cost`, `actual_cost`) |
 | `validation` | Assignment validation result, or null when no plan is returned |
 
+Each candidate lists `members`, `mode`, `f`, `leader`, `compute_cost`,
+`orchestration_cost`, `agreement_cost`, `result_cost`, `communication_cost` (the sum
+of the previous three), `total_cost`, `actual_agreement_cost`, `actual_total_cost`,
+`latency_ms`, and its quote references.
+
 Internal tuples serialize as arrays: for example, rejection counts are arrays of
-`[reason, count]` pairs. Snapshot configuration stores `lambda_numerator` and
-`lambda_denominator`, while scenario input uses a `lambda` object. Candidate IDs
-bind the complete snapshot, task, members, mode, and `f`; CLI configuration
+`[reason, count]` pairs, and `agreement_ms` is an array of `[mode, [[f, ms], ...]]`.
+Links in the snapshot are stored once per pair with `region_a <= region_b`. The snapshot
+keeps every location and adds the derived `region`, `client_region`, and
+`orchestrator_region`. Candidate
+IDs bind the complete snapshot, task, members, mode, and `f`; CLI configuration
 overrides therefore change both snapshot and candidate IDs. Generation/solver
 timings are diagnostic and do not enter those identities. Exported files are not
 a persistent run database or reservation system.
+
+## Simulation
+
+`bft-mas simulate simulation.json [--output run.json]` plans one batch, rechecks the
+accepted plan at the decision time, and executes it in virtual time with simulated
+workers, a transport, and one central result collector per task
+([DESIGN.md](DESIGN.md) §5 explains the design). Nothing is durable, and the wall clock
+never advances virtual time.
+
+**What is not simulated.** The planner prices Paxos (CFT) and PBFT (BFT) messages, but
+the simulator does not send them. Members only execute and report; the collector's
+vote count (`agreement_backend` `central-sim-v1`) stands in for agreement. The
+committee's designated leader plays no part and is assumed never to be faulty. This
+exercises placement and result policies; it is not a distributed consensus
+implementation.
+
+### Input envelope
+
+| Field | Contract |
+| --- | --- |
+| `simulation_schema_version` | `1` |
+| `planning` | A complete schema-4 planning scenario, parsed exactly as by `plan` |
+| `inputs` | Map from `artifact:<name>` to a workload payload; every task's `input_ref` must name one, and every entry must be used |
+| `simulation` | Settings, overrides, and the fault script; every field is optional |
+
+Every task names one of three workloads and a result policy that works with it, and
+the selected agents must declare both; the planning examples' `pure-python-v1` /
+`exact-v1` are not accepted. The task's `input_digest` must be the SHA-256 of its
+payload's canonical JSON (sorted keys, no whitespace).
+
+| Workload | Payload | Honest output | Policies |
+| --- | --- | --- | --- |
+| `sum-int-v1` | `{"values": [integer, ...]}`: signed 64-bit, at most 10,000, the sum must fit | `{"sum": integer}` | `exact-int-v1` |
+| `math-answer-v1` | `{"expression": "<integers with + - * / and parentheses>"}` | `{"answer": "<number>", "reasoning": "<text>"}` | `final-answer-v1`, `exact-output-v1` |
+| `code-function-v1` | `{"tests": [{"x", "expected"}, ...], "probes": [integer, ...], "solution": "<program>"}` | `{"program": "<expression in x>"}` | `test-agreement-v1`, `exact-output-v1` |
+
+Honest members of the math and code workloads produce the same result written
+differently, as different models would: one member answers `1/4`, another `2/8`,
+`0.25`, or `-1/-4`; programs are rewritten into equivalent forms. Programs use a small
+language: integers, `x`, `+ - * // %`, `**` with exponents 0 to 8, unary minus, and
+`abs`, `min`, `max`. Nothing is run as Python. A code task's `solution` is the
+harness's reference: simulated honest members rewrite it, and the collector never
+reads it.
+
+A result policy validates an output and gives it an **agreement key**; members vote
+for keys, so outputs agree when their keys are equal even if their bytes differ:
+
+| Policy | Output limit | Rejects | Key |
+| --- | --- | --- | --- |
+| `exact-int-v1` | 4 KiB | anything but `{"sum": integer}` | the output's digest |
+| `exact-output-v1` | 16 KiB | anything but a nonempty object | the output's digest: byte matching, the baseline |
+| `final-answer-v1` | 16 KiB | an answer that is not an integer, a finite decimal, or integer/integer (`UNPARSEABLE_ANSWER`) | the exact answer, reduced |
+| `test-agreement-v1` | 16 KiB | a program outside the language (`INVALID_PROGRAM`) or failing a test (`FAILED_TESTS`) | the program's values on every test and probe input |
+
+Every policy also rejects malformed JSON, duplicate keys, floats, and a claimed digest
+that does not match the canonical output. Under `test-agreement-v1`, a program that is
+wrong only on inputs that are neither tests nor probes shares the honest key; the
+probes decide how much the agreement means.
+
+`simulation` fields:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `planning_delay_ms` | 0 | Virtual time from `planning_time` to the decision time, when the plan is rechecked and dispatched |
+| `stop_grace_ms` | 0 | Workers are stopped, and their slot holds released, at the deadline plus this |
+| `agreement_backend` | `central-sim-v1` | The only value |
+| `execution_ms` | `[]` | `{task_id, agent_id, duration_ms}`: replaces the quoted `execution_ms` |
+| `link_latency_ms` | `[]` | `{between: [region, region], latency_ms}`: replaces a link's latency from the planning network |
+| `collector_ms` | `{}` | `{mode: ms}`: replaces `agreement_ms[mode][f]` as the collector's processing time |
+| `faults` | `[]` | The fault script below |
+| `latency_model` | none | Seeded random response times and repeated runs; see "Latency model" |
+
+Overrides change what happens, not the plan. Without a latency model nothing is random;
+the latency model has its own seed.
+
+### Latency model
+
+Without a latency model every duration is fixed: a member works for its quoted
+`execution_ms`. `simulation.latency_model` instead draws each member's response time
+from a profile of the model and hardware it runs on:
+
+```text
+response time = ttft_ms + prefill_ms_per_1k_tokens × prompt_tokens / 1000 + output tokens × tpot_ms,
+                times a lognormal jitter with median 1 and spread jitter_sigma
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `seed` | 0 | Seed of the first replication |
+| `replications` | 1 | Runs of the same plan, with seeds `seed`, `seed + 1`, …; at most 10,000 |
+| `profiles` | required | `{name, ttft_ms, tpot_ms, output_tokens, prefill_ms_per_1k_tokens, jitter_sigma}` |
+| `agents` | required | `{agent_id, profile}`; agents without a profile keep their quotes |
+| `tasks` | `[]` | `{task_id, prompt_tokens}`; prompt tokens default to 0 |
+| `link_jitter_sigma` | 0 | Lognormal spread applied to every message delay |
+
+`output_tokens` maps a workload category (`arithmetic`, `math`, `code`) or `default`
+to a distribution: `{"kind": "fixed", "value"}`, `{"kind": "exponential", "mean"}`,
+`{"kind": "lognormal", "median", "sigma"}`, or `{"kind": "mixture", "components":
+[{"weight", "distribution"}, ...]}` (one level), each with an optional `max`. Every
+agent with a profile needs a distribution for each task it has a quote for. A scripted
+`execution_ms` override still wins over the model.
+
+Each draw is a function of the seed and what is drawn (task, member, message), so
+runs are reproducible and do not depend on event order. The shapes follow published
+workload studies: output lengths are roughly exponential for ordinary generation and
+longer and bimodal for reasoning models, and response time grows with output tokens.
+The numbers in a profile are the scenario's assumptions, not measurements.
+`archive/docs/LATENCY_PROFILES.md` gives profiles built from published figures for
+several model and hardware combinations on math and coding tasks, with their sources;
+[DESIGN.md](DESIGN.md) §6.1 summarizes them.
+
+The first replication is reported in full; `replications` in the artifact summarizes
+all of them: run statuses, and per task the success, deadline-miss, and correctness
+rates, commit-time percentiles of the successful runs, and how often commits exceeded
+the planner's estimate. `run_status` and the exit code describe the first replication.
+With a latency model, commits can exceed the estimate: measuring how often is the point.
+
+### Timeline and agreement
+
+Times are microseconds after `planning_time`. A dispatched task waits `setup_ms`;
+the orchestrator then sends an execution request to every member. A member works for
+its duration after the request arrives, then sends its result to the task's
+collector, which is at the task's client, and a completion notice to the
+orchestrator. Every message takes the latency of the link between the two regions.
+
+| Mode | Members | Matching results from distinct members to commit |
+| --- | --- | --- |
+| direct | 1 | 1 |
+| CFT | `2f + 1` | `f + 1` |
+| BFT | `3f + 1` | `2f + 1` |
+
+When a value first reaches the threshold, the collector processes it for
+`agreement_ms[mode][f]` and then commits; the task succeeds only if that is no later
+than its deadline. The collector fails the task (`NO_MATCHING_QUORUM`) as soon as the
+members without a valid vote can no longer bring any value to the threshold. At the
+deadline an undecided task expires (`NO_QUORUM_BY_DEADLINE`, or
+`QUORUM_PROCESSING_PENDING` if a quorum was still being processed). After any
+decision the collector notifies the orchestrator, which cancels the members whose
+completion notice it has not received. A member's slot hold is released by its
+completion notice, or at the enforced stop at the latest.
+
+A result counts only if its sender is a member, its claimed `sender` is that member,
+its task, version, attempt, epoch, input digest, policy, and backend all match, and
+its output passes the task's result policy. A member's first valid result is its vote
+for that result's key; a repeat with the same key has no weight, and a different key
+later is recorded as equivocation. When a key wins, the first output that voted for
+it is committed. The collector never recomputes the workload: a well-formed wrong
+value is a valid vote, which the harness reports separately.
+
+Equal-time events run in this order: scripted controls (crash, cancel, injected
+message), setup completion, worker completion, message delivery, collector decision,
+deadline expiry, enforced stop. Without overrides, faults, or a latency model, every
+commit is no later than the candidate's `latency_ms`, because the estimate also counts
+the protocol hops that are not simulated.
+
+Before dispatch the whole plan is rechecked at the decision time: availability,
+heartbeat age, versions, quote expiry, free slots, and that `latency_ms` still fits.
+If any check fails, nothing is dispatched. Each task is charged its exact cost
+(`actual_total_cost`) at dispatch, whatever happens afterwards; the charge never
+exceeds the planned cost or the budget.
+
+### Fault script
+
+Each entry has a unique `id` and a `kind`. `at_ms` is milliseconds after dispatch.
+
+| Kind | Fields | Effect |
+| --- | --- | --- |
+| `crash` | `agent_id`, `at_ms` | The worker stops everything and never sends or responds again |
+| `silent` | `task_id`, `agent_id` | The member sends nothing for the task: no result, no completion notice |
+| `result` | `task_id`, `agent_id`, `messages` | The member sends these result messages instead of its own |
+| `inject` | `task_id`, `agent_id`, `at_ms`, `output`, optional `claimed` | An extra result message from `agent_id` (any agent) |
+| `delay` | `message`, `extra_ms` | Matching messages arrive later |
+| `drop` | `message` | Matching messages are lost |
+| `duplicate` | `message`, `copies`, optional `after_ms` | Extra copies arrive `after_ms` after the original's normal delivery time |
+| `partition` | `links`, `start_ms`, `end_ms` | Messages on these directed links are lost if sent or due in `[start_ms, end_ms)` |
+| `cancel` | `task_id`, `at_ms` | The orchestrator cancels the task |
+
+A result message is `{"output": "<raw text>", "claimed": {...}}`. `claimed` may
+replace any of `task_id`, `task_version`, `attempt_id`, `epoch`, `input_digest`,
+`result_policy`, `agreement_backend`, `sender`, and `output_digest`, with any JSON
+value. A `message` selector is `{"type", "task_id", "agent_id", "occurrence"}`: `type`
+is `request`, `result`, `completion`, `decision`, or `cancel`; `agent_id` is the
+worker end and is omitted for `decision`; `occurrence` limits the entry to the nth
+matching send. Copies are not affected by other entries, except partitions. Partition
+links are `{"from", "to"}` with endpoints `orchestrator`, `agent:<id>`, or
+`collector:<task_id>`; one end must be an agent.
+
+### Run statuses
+
+| `run_status` | Meaning | Exit code |
+| --- | --- | --- |
+| `COMPLETED` | Every dispatched task succeeded and cleanup finished | 0 |
+| `INVALID_INPUT` | Invalid envelope, payload, digest, executor, or policy | 2 |
+| `NOT_DISPATCHED` | Planning was not accepted; `planning.planning_status` says why | 3 if infeasible, 4 for limits or no plan found, 5 for a planner error |
+| `ERROR` | A simulator invariant failed, or an I/O error | 5 |
+| `DISPATCH_REJECTED` | The accepted plan failed the recheck; nothing was dispatched or charged | 6 |
+| `COMPLETED_WITH_FAILURES` | Cleanup finished; some task failed, expired, or was cancelled | 7 |
+
+When nothing is dispatched, tasks whose deadline is before the decision time become
+`EXPIRED` (`DEADLINE_PASSED_BEFORE_DISPATCH`) and the others stay `READY`.
+
+### Run artifact
+
+| JSON path | Contents |
+| --- | --- |
+| `run_status`, `reason` | Outcome |
+| `manifest` | `simulation_id`, `snapshot_id`, `plan_id`, `run_id` (null if not dispatched), and versions |
+| `input` | The normalized simulation input; the planning scenario is identified by its snapshot ID |
+| `planning` | The full planning result, as `plan` prints it |
+| `dispatch` | Decision time, whether the batch was dispatched, recheck reasons, selected candidate IDs |
+| `memberships` | Per task: attempt, mode, `f`, members, the planner's leader, and the threshold |
+| `attempts` | Per member: state, start and end, worker time, the duration used and its source (`quote`, `override`, or `latency_model`), the quote, sampled output tokens, crash time, and when and why its hold was released |
+| `tasks` | State, reason, decision and cleanup times, `committed` (`key`, and the `member`, `digest`, and `output` of the first vote for it), estimated and observed latency, agreement latency, collector `evidence`, and the `harness` assessment |
+| `accounting` | Per task budget, planned cost, and charged cost; totals; observed worker time |
+| `metrics` | Completion rate, deadline misses, slot utilization, and message and byte counts (sent, duplicated, delivered, dropped) |
+| `journal` | Every processed event in order |
+| `diagnostics` | Unused overrides and faults, late and undelivered messages, wall-clock planning time |
+| `replications` | With a latency model: the summary over every replication; otherwise null |
+
+`harness` holds what only the test harness knows: the expected output and whether
+the committed output is correct (for math, the same number; for code, the same values
+as the reference on the tests, the probes, and x from −20 to 20), the members with injected faults, and whether those
+exceed `f` or, for CFT, include a malicious member outside its crash-only assumption.
+Messages still in flight when the run closes, typically the last decision notice,
+are listed as undelivered. `simulation_id` changes with any input, fault, or setting
+and not with record order; `run_id` also binds the plan and the simulator versions.
+
+### Simulation examples
+
+`examples/simulation/` wraps three planning examples with an input and a 100 ms stop
+grace. Without faults each commits no later than its estimate:
+
+| Example | Commit | Estimate |
+| --- | --- | --- |
+| `direct.json` | 514 ms | 514 ms |
+| `cft_f1.json` | 564 ms | 572 ms |
+| `bft_f1.json` | 614 ms | 624 ms |
+| `code_cft.json` | 564 ms | 572 ms |
+
+`code_cft.json` runs a code task under `test-agreement-v1`: the three members write
+different but equivalent programs and agree. `math_bft.json` runs a math task under
+`final-answer-v1` on a BFT committee of two fast instruct nodes and two slow reasoning
+nodes, with quotes near each node's 90th percentile and 500 replications. The four
+members write the answer four ways. Three must agree, so every commit waits for a
+reasoning node: in the summary the median commit is 46 s against an estimate of 240 s,
+and 0.8% of runs miss the 5-minute deadline.
+
+`priced_batch.json` is a batch of two math and two coding tasks (direct, CFT `f=1`, BFT
+`f=1`) over nine agents, one per node of `examples/catalogs/published_nodes.json`, with
+quotes generated by `bft-mas quote` and budgets in microdollars (1 credit = US$0.000001).
+The planner puts both coding tasks on the cheap DeepSeek Flash API node, which fills its
+two slots, and the 60-second math task on the R1-distill 8B node, because the cheaper
+V4 Pro API node's 90th-percentile time (76 s) misses the deadline. The plan costs
+61,967 credits (about US$0.062). Over 500 sampled runs every task succeeds at least
+99.6% of the time.
+
+## Quotes from a node catalog
+
+`bft-mas quote INPUT CATALOG [--output OUT]` regenerates the quotes of a planning
+scenario or a simulation envelope from a **node catalog**: a latency profile and a
+price for each kind of node. Each quote's `execution_ms` and `compute_cost` then come
+from the same profile the simulator samples, so planning and simulation agree.
+
+```bash
+conda run -n bft-mas bft-mas quote examples/simulation/priced_batch.json \
+  examples/catalogs/published_nodes.json --output artifacts/priced.json
+```
+
+For each agent in the catalog, each task, and each node it maps to, the generator
+samples the node's response time and output length (20,000 draws by default, seeded):
+
+| Quote field | Value |
+| --- | --- |
+| `execution_ms` | the `time_percentile` of the sampled time (default 90th), rounded up |
+| `compute_cost` | the price, at the mean (default) or the same percentile, divided by `credit_usd` and rounded up |
+| `expires_at` | planning time plus `quote_validity_s` (default one hour) |
+| `version` | unchanged when the values are unchanged, otherwise one higher; 1 for a new quote |
+
+Billing is per node:
+
+- `{"kind": "gpu_time", "usd_per_gpu_hour", "gpus", "share"}`: GPUs × share × time ×
+  hourly price. `share` (default 1) is the fraction of the node one request occupies;
+  lower it to model batching.
+- `{"kind": "tokens", "usd_per_m_input", "usd_per_m_output"}`: prompt tokens × input
+  price + output tokens × output price.
+
+Catalog fields:
+
+| Field | Meaning |
+| --- | --- |
+| `catalog_schema_version` | 1 |
+| `credit_usd` | the US$ value of one credit (the example uses 0.000001) |
+| `time_percentile`, `cost_basis`, `quote_validity_s`, `samples`, `seed` | the settings above |
+| `nodes` | latency profiles (as in "Latency model") with a `billing` record and an optional `source` note |
+| `agents` | `{agent_id, node}`: which node each agent is |
+| `tasks` | `{task_id, category, prompt_tokens}`, all optional per task: the category defaults to the task's workload category, prompt tokens to `default_prompt_tokens` (0) |
+| `notes` | free-text provenance |
+
+Quotes of agents not in the catalog are kept. For an envelope, the simulator's latency
+model is set to the catalog's profiles and agent assignments; its seed and replication
+count are kept. The result is validated before it is written, and regenerating it with
+the same catalog changes nothing. The command prints `{"quote_status", "report",
+"document"}`; the report lists each node's sampled mean and percentile time, mean output
+tokens, price, and credits. Exit codes: 0 `QUOTED`, 2 `INVALID_INPUT`, 5 `ERROR`.
+
+`examples/catalogs/published_nodes.json` holds nine nodes built from published figures:
+seven self-hosted (Llama 8B and 70B, instruct and R1-distill, on H100 or L40S) and two
+DeepSeek API models. Every number and its source is in
+`archive/docs/LATENCY_PROFILES.md`. These are published figures, not measurements of
+our nodes.
+
+## Regions from locations
+
+`bft-mas regions INPUT --max-width-km KM [--output OUT]` derives a scenario's regions and
+link table from where its **agents** are, instead of writing them by hand. It replaces
+`network.regions` and `network.links` in a planning scenario or a simulation envelope.
+The planner is unchanged: each party's region is still its nearest region center, so a
+client or the orchestrator is mapped to the closest region and never shapes one.
+
+```bash
+conda run -n bft-mas bft-mas regions examples/feasible_capacity.json --max-width-km 150 \
+  --output artifacts/regioned.json
+```
+
+The method is **complete-linkage clustering with haversine distances**:
+
+1. **Locations.** The distinct locations of the agents are collected (at most 8,000).
+   Clients and the orchestrator are not clustered.
+2. **Clusters.** Starting with one group per location, the two groups whose
+   farthest-apart members are closest are merged, until any further merge would make a
+   group wider than `--max-width-km`. Distances are great-circle (haversine) distances.
+   No two locations of a cluster are then farther apart than the limit, and no two
+   clusters could be merged within it. A chain of nearby sites is not merged into one
+   long region: seven cities from Washington to Boston, each within 150 km of the next
+   but 634 km end to end, give four clusters at a 150 km limit.
+3. **Centers.** A cluster's center is its location whose farthest other member is
+   nearest. Regions are named `r01`, `r02`, … from west to east.
+4. **Assignment.** Every party is assigned to its nearest center by the rule in
+   "Scenario conventions" (exact WGS84). An agent location at the edge of its cluster can
+   be nearer to another cluster's center and then joins that region; the report counts
+   these as `moved_locations`. Every agent stays within the limit of its region's
+   center, up to the sub-1% difference between the sphere and WGS84, so two agents of
+   one region are at most about twice the limit apart. The report gives each region's
+   actual radius and width. A client or the orchestrator goes to its nearest center
+   however far away that is.
+5. **Links.** A link's distance is that of the two farthest-apart agents it serves,
+   for every pair of regions and for each region with itself. Then
+   `latency_ms = latency base + distance × latency rate`, rounded up, and
+   `message_price = price base + price rate` for each full 1,000 km. No link's latency is
+   below the distance-based latency of any two agents it serves, and both tables satisfy
+   the triangle inequality. Clients and the orchestrator take their region's values.
+   For one far from every agent, those values understate its distance; the report gives
+   the largest shortfall (`largest_understatement_ms`).
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--max-width-km` | required | the width limit of a cluster |
+| `--latency-base-ms` | 2 | latency of a message over no distance |
+| `--latency-ms-per-100km` | 1 | latency added per 100 km |
+| `--price-base` | 1 | price of a message over less than 1,000 km; at least 1 unless the price rate is 0 |
+| `--price-per-1000km` | 1 | credits added per full 1,000 km |
+| `--max-regions` | 100 | more regions than this is an error |
+| `--output` | | save the document here; otherwise it is printed |
+
+**The link rates are assumptions, not measurements.** Distance stands in for network
+latency and for price. The defaults give the examples' 2 ms and 1 credit over no
+distance, and about 1 ms per 100 km.
+
+The input's `network` needs only `orchestrator_location`; any existing `regions` and
+`links` are ignored. The result is validated before it is returned, so an envelope whose
+simulation settings name the old regions (`link_latency_ms`) is rejected. The result does
+not depend on the order of the agents or tasks, and deriving again from the result
+changes nothing. Snapshot and candidate IDs change, because centers and links are part of
+the snapshot. The input document is not modified.
+
+The command prints `{"regions_status", "report", "document"}`. The report gives:
+
+| Field | Meaning |
+| --- | --- |
+| `regions`, `locations` | the number of regions and of distinct agent locations |
+| `max_width_km`, `link_model` | the settings |
+| `largest_radius_km`, `largest_width_km` | over the agents of a region: farthest from the center, and farthest apart |
+| `moved_locations` | agent locations whose nearest center is not their cluster's |
+| `largest_latency_overestimate_ms` | the most by which a link's latency exceeds the distance-based latency of its two closest agents |
+| `farthest_client_km`, `orchestrator_km` | how far the farthest client, and the orchestrator, are from their region's center |
+| `largest_understatement_ms` | the most by which a link's latency falls short of the distance-based latency between a client or the orchestrator and an agent; 0 when they sit among the agents |
+| `region_list` | per region: name, center, radius, width, and numbers of agent locations, agents, and clients, and whether it holds the orchestrator |
+
+Exit codes: 0 `DERIVED`, 2 `INVALID_INPUT`, 5 `ERROR`.
+
+For `feasible_capacity.json` at 150 km the result is two regions: `r01` is the west
+agent and `r02` (7.7 km wide) the four east agents. Both clients and the orchestrator
+are mapped to `r02`, within 4 km of its center, so nothing is understated. A message
+costs 1 credit and takes 2 ms within `r01`, 1 credit and 3 ms within `r02`, and 5 credits
+and 43 ms between them. The plan then costs 117 credits planned (105 actual), against
+114 with the example's hand-written table, whose cross-region price is 4.
+
+Moving one client to London shows the other case. The regions, the links, and the plan
+are unchanged. The client is mapped to `r02`, 5,686 km from its center, and
+`largest_understatement_ms` is 56: a message between London and an east agent is priced
+and timed as a message within `r02`.
+
+Limits (measurements and reasons are in [DESIGN.md](DESIGN.md) §6.2 and §7):
+
+- A client or an orchestrator far from every agent is treated as if it were at its
+  nearest region. Its messages are then planned as cheaper and faster than their
+  distance implies, and the simulator, which uses the same table, will not show the
+  difference. Check `largest_understatement_ms`.
+- Distance is not latency, and the link rates are assumptions.
+- More regions make planning slower, and much slower when deadlines bind. An isolated
+  agent becomes a region of its own. Keep the number of regions in the tens.
+- Fewer regions leave the bounded search fewer alternatives.
+- Regions are computed from scratch on every run. Nothing keeps region names or
+  membership stable when agents join or leave.
 
 ## Python API
 
@@ -260,18 +816,41 @@ from bft_mas.bootstrap import plan_snapshot
 snapshot = load_scenario("examples/bft_f1.json")
 result = plan_snapshot(snapshot)
 assert result.accepted
-print(result.solver.plan.objective.monetary_cost)
+print(result.solver.plan.objective.planned_cost)
+```
+
+Simulate an envelope with the SCIP backend, or replay a fixed plan:
+
+```python
+from bft_mas.interfaces.simulation import load_simulation
+from bft_mas.bootstrap import simulate_input
+from bft_mas.simulation import run_plan
+
+sim = load_simulation("examples/simulation/bft_f1.json")
+result = simulate_input(sim)
+print(result.run_status, result.tasks[0]["decided_at_us"])
+replay = run_plan(sim, result.planning.solver.plan)     # the plan must pass validation
+```
+
+Derive regions for a scenario document (a `dict`) before parsing it:
+
+```python
+from bft_mas.interfaces.regions import apply_regions, region_settings
+from bft_mas.interfaces.scenario import parse_scenario, read_json
+
+document, report = apply_regions(read_json("examples/feasible_capacity.json"), region_settings(150))
+snapshot = parse_scenario(document)
 ```
 
 Use `load_scenario` or `parse_scenario` to validate untrusted inputs. Domain records
-are immutable internal contracts. `application.plan` accepts an injected solver;
-the domain and candidate generator have no SCIP dependency. Static registry/task
-records are loaded into one snapshot, so no mutable service abstractions are
-needed yet.
+are immutable internal contracts. `application.plan` accepts an injected solver; the
+domain and candidate generator have no SCIP dependency.
 
-The tests cover boundary filters, capacity conflicts, precision/locality tradeoffs,
-generation limits, solver status handling, independent rejection of corrupted
-plans, CLI artifacts, and 40 seeded tiny-instance comparisons against a separately
-implemented exhaustive assignment oracle. [TESTING.md](TESTING.md) explains each
-test group, concrete assertions, and what the suite does not establish.
-# bft_mas
+## Tests
+
+```bash
+conda run -n bft-mas python -m pytest -q        # 788 cases, about 20 seconds
+```
+
+[DESIGN.md](DESIGN.md) §8 says what each test module checks and what passing does not
+establish.

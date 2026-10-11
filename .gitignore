@@ -6,9 +6,14 @@ build/
 dist/
 .venv/
 artifacts/
+archive/
+prototypes/
+
 
 *.pptx
 
+# Planning documents. These names match at any depth, so the copies in archive/docs/
+# are ignored too.
 slides/
 DEFERRED.md
 CLAUDE.md
@@ -20,3 +25,4 @@ PENDING_CHANGES.md
 DECISIONS.md
 DESIGN.md
 TESTING.md
+DECISION_LOG_DETAIL.md

@@ -1,16 +1,16 @@
 """Strict JSON decoding into immutable, normalized static registry/task snapshots."""
 
 from datetime import datetime, timezone
-from math import gcd, isfinite
+from math import isfinite
 from pathlib import Path
 import json
 import re
 
 from bft_mas.domain import (
-    AgentSpec, Config, ExecutionQuote, InputError, Location, Mode,
-    PlanningSnapshot, TaskSpec,
+    AgentSpec, Config, ExecutionQuote, InputError, Link, Location, Mode, Network,
+    PlanningSnapshot, Region, TaskSpec,
 )
-from bft_mas.estimators.geography import pairwise_distances
+from bft_mas.estimators.geography import nearest_region
 
 
 def record(value, path, required, optional=()):
@@ -79,11 +79,6 @@ def modes(value, path):
     return frozenset(mode(v, path) for v in strings(value, path, nonempty=True))
 
 
-def mode_prices(value, path, all_modes=False):
-    record(value, path, [m.value for m in Mode] if all_modes else (), [m.value for m in Mode])
-    return tuple(sorted((mode(k, path), integer(v, f"{path}.{k}")) for k, v in value.items()))
-
-
 def unique(records, key, path):
     values = [key(v) for v in records]
     if len(values) != len(set(values)):
@@ -102,45 +97,111 @@ def location(value, path):
     return Location(*coordinates)
 
 
+def network(value, path="network"):
+    """Region centers, the orchestrator's location, and one link per unordered region pair."""
+    record(value, path, ("regions", "orchestrator_location", "links"))
+    regions = []
+    for i, raw in enumerate(array(value["regions"], path + ".regions")):
+        at = f"{path}.regions[{i}]"
+        record(raw, at, ("name", "location"))
+        regions.append(Region(string(raw["name"], at + ".name"), location(raw["location"], at + ".location")))
+    if not regions:
+        raise InputError(path + ".regions", "must not be empty")
+    unique(regions, lambda r: r.name, path + ".regions")
+    if len({r.location for r in regions}) != len(regions):
+        raise InputError(path + ".regions", "two regions share a center")
+    regions = tuple(sorted(regions, key=lambda r: r.name))
+    names = [r.name for r in regions]
+    links = {}
+    for i, raw in enumerate(array(value["links"], path + ".links")):
+        at = f"{path}.links[{i}]"
+        record(raw, at, ("between", "message_price", "latency_ms"))
+        pair = array(raw["between"], at + ".between")
+        if len(pair) != 2:
+            raise InputError(at + ".between", "expected exactly two regions")
+        for name in pair:
+            if string(name, at + ".between") not in names:
+                raise InputError(at + ".between", "unknown region")
+        a, b = sorted(pair)
+        if (a, b) in links:
+            raise InputError(path + ".links", f"duplicate link: {a}-{b}")
+        links[a, b] = Link(a, b, integer(raw["message_price"], at + ".message_price"),
+                           integer(raw["latency_ms"], at + ".latency_ms"))
+    missing = [f"{a}-{b}" for i, a in enumerate(names) for b in names[i:] if (a, b) not in links]
+    if missing:
+        raise InputError(path + ".links", f"missing links: {', '.join(missing)}")
+    # The BFT cost bound and the latency estimate rely on the triangle inequality.
+    for field in ("message_price", "latency_ms"):
+        table = {(a, b): getattr(links[min(a, b), max(a, b)], field) for a in names for b in names}
+        for a in names:
+            for b in names:
+                for via in names:
+                    if table[a, b] > table[a, via] + table[via, b]:
+                        raise InputError(path + ".links", f"{field} violates the triangle inequality: "
+                                                          f"{a}-{b} exceeds {a}-{via} plus {via}-{b}")
+    orchestrator = location(value["orchestrator_location"], path + ".orchestrator_location")
+    return Network(regions, orchestrator, nearest_region(orchestrator, regions),
+                   tuple(links[key] for key in sorted(links)))
+
+
+def agreement_table(value, path):
+    """Non-network agreement processing time per mode and fault tolerance."""
+    record(value, path, (), [m.value for m in Mode])
+    table = []
+    for name, by_f in value.items():
+        at = f"{path}.{name}"
+        if not isinstance(by_f, dict) or not by_f:
+            raise InputError(at, "expected a nonempty object mapping fault tolerance to milliseconds")
+        entries = []
+        for key, ms in by_f.items():
+            if not isinstance(key, str) or not re.fullmatch(r"0|[1-9][0-9]*", key):
+                raise InputError(at, f"invalid fault tolerance key: {key}")
+            if name == Mode.DIRECT.value and key != "0":
+                raise InputError(at, "direct mode only supports fault tolerance 0")
+            entries.append((int(key), integer(ms, f"{at}.{key}")))
+        table.append((Mode(name), tuple(sorted(entries))))
+    return tuple(sorted(table))
+
+
 def parse_scenario(data) -> PlanningSnapshot:
     if isinstance(data, dict) and "schema_version" in data:
-        if integer(data["schema_version"], "schema_version") != 2:
-            raise InputError("schema_version", "only version 2 is supported; use coordinate locations and remove input distances")
-    record(data, "$", ("schema_version", "planning_time", "skills", "agents", "tasks", "quotes", "config"))
+        if integer(data["schema_version"], "schema_version") != 4:
+            raise InputError("schema_version", "only version 4 is supported; earlier versions are not migrated")
+    record(data, "$", ("schema_version", "planning_time", "skills", "network", "agents", "tasks", "quotes", "config"))
     now = timestamp(data["planning_time"], "planning_time")
     skills = strings(data["skills"], "skills")
-    c = record(data["config"], "config", ("credit_unit", "distance_unit", "lambda", "setup_ms", "agreement_ms", "bound_provenance"),
-               ("heartbeat_max_age_ms", "generation_limit", "solver_time_limit_ms", "seed", "accept_feasible"))
-    weight = record(c["lambda"], "config.lambda", ("numerator", "denominator"))
-    p = integer(weight["numerator"], "config.lambda.numerator")
-    q = integer(weight["denominator"], "config.lambda.denominator", 1)
-    divisor = gcd(p, q)
+    net = network(data["network"])
+    c = record(data["config"], "config", ("credit_unit", "setup_ms", "agreement_ms", "bound_provenance"),
+               ("heartbeat_max_age_ms", "generation_limit", "solver_time_limit_ms", "seed", "accept_feasible", "search"))
     provenance = string(c["bound_provenance"], "config.bound_provenance")
     if provenance not in {"assumed", "measured", "guaranteed"}:
         raise InputError("config.bound_provenance", "expected assumed, measured, or guaranteed")
-    if c["distance_unit"] != "meter":
-        raise InputError("config.distance_unit", "expected meter for geographic distances")
+    search = c.get("search", "auto")
+    if search not in ("auto", "exact", "bounded"):
+        raise InputError("config.search", "expected auto, exact, or bounded")
     config = Config(
-        string(c["credit_unit"], "config.credit_unit"), string(c["distance_unit"], "config.distance_unit"), p // divisor, q // divisor,
-        integer(c["setup_ms"], "config.setup_ms"), mode_prices(c["agreement_ms"], "config.agreement_ms", True), provenance,
+        string(c["credit_unit"], "config.credit_unit"), integer(c["setup_ms"], "config.setup_ms"),
+        agreement_table(c["agreement_ms"], "config.agreement_ms"), provenance,
         integer(c.get("heartbeat_max_age_ms", 60000), "config.heartbeat_max_age_ms"),
         integer(c.get("generation_limit", 100000), "config.generation_limit", 1),
         integer(c.get("solver_time_limit_ms", 30000), "config.solver_time_limit_ms"),
         integer(c.get("seed", 0), "config.seed", 0, 2147483647),
-        boolean(c.get("accept_feasible", False), "config.accept_feasible"),
+        boolean(c.get("accept_feasible", False), "config.accept_feasible"), search,
     )
+    agreement = {m: dict(by_f) for m, by_f in config.agreement_ms}
     agents = []
     for i, a in enumerate(array(data["agents"], "agents")):
         path = f"agents[{i}]"
         record(a, path, ("agent_id", "version", "skills", "capacity_slots", "available_slots", "modes", "executors", "result_policies", "location", "public_identity", "available", "last_heartbeat"))
         capacity = integer(a["capacity_slots"], path + ".capacity_slots", maximum=10**9)
+        where = location(a["location"], path + ".location")
         agent = AgentSpec(
             string(a["agent_id"], path + ".agent_id"), integer(a["version"], path + ".version", 1),
             strings(a["skills"], path + ".skills"), capacity,
             integer(a["available_slots"], path + ".available_slots", maximum=capacity),
             modes(a["modes"], path + ".modes"), strings(a["executors"], path + ".executors", True),
             strings(a["result_policies"], path + ".result_policies", True),
-            location(a["location"], path + ".location"), string(a["public_identity"], path + ".public_identity"),
+            where, nearest_region(where, net.regions), string(a["public_identity"], path + ".public_identity"),
             boolean(a["available"], path + ".available"), timestamp(a["last_heartbeat"], path + ".last_heartbeat"),
         )
         if not agent.skills <= skills:
@@ -153,14 +214,15 @@ def parse_scenario(data) -> PlanningSnapshot:
     tasks = []
     for i, t in enumerate(array(data["tasks"], "tasks")):
         path = f"tasks[{i}]"
-        record(t, path, ("task_id", "version", "required_skills", "input_ref", "input_digest", "budget", "deadline_at", "allowed_modes", "fault_tolerance", "executor", "result_policy"))
+        record(t, path, ("task_id", "version", "required_skills", "input_ref", "input_digest", "budget", "deadline_at", "allowed_modes", "fault_tolerance", "executor", "result_policy", "client_location"))
+        client = location(t["client_location"], path + ".client_location")
         task = TaskSpec(
             string(t["task_id"], path + ".task_id"), integer(t["version"], path + ".version", 1),
             strings(t["required_skills"], path + ".required_skills"), string(t["input_ref"], path + ".input_ref"),
             string(t["input_digest"], path + ".input_digest"), integer(t["budget"], path + ".budget"),
             timestamp(t["deadline_at"], path + ".deadline_at"), modes(t["allowed_modes"], path + ".allowed_modes"),
             integer(t["fault_tolerance"], path + ".fault_tolerance"), string(t["executor"], path + ".executor"),
-            string(t["result_policy"], path + ".result_policy"),
+            string(t["result_policy"], path + ".result_policy"), client, nearest_region(client, net.regions),
         )
         if not re.fullmatch(r"[0-9a-f]{64}", task.input_digest):
             raise InputError(path + ".input_digest", "expected lowercase SHA-256 hex digest")
@@ -170,6 +232,10 @@ def parse_scenario(data) -> PlanningSnapshot:
             raise InputError(path + ".deadline_at", "deadline must be after planning time")
         if task.fault_tolerance and Mode.DIRECT in task.allowed_modes:
             raise InputError(path + ".allowed_modes", "direct mode is incompatible with positive fault tolerance")
+        for allowed in sorted(task.allowed_modes):
+            if task.fault_tolerance not in agreement.get(allowed, {}):
+                raise InputError(path + ".allowed_modes", f"config.agreement_ms has no entry for mode {allowed} "
+                                                          f"at fault tolerance {task.fault_tolerance}")
         tasks.append(task)
     if not tasks:
         raise InputError("tasks", "batch must not be empty")
@@ -179,26 +245,25 @@ def parse_scenario(data) -> PlanningSnapshot:
     quotes = []
     for i, quote in enumerate(array(data["quotes"], "quotes")):
         path = f"quotes[{i}]"
-        record(quote, path, ("task_id", "agent_id", "version", "compute_cost", "communication_costs", "execution_ms", "expires_at"))
+        record(quote, path, ("task_id", "agent_id", "version", "compute_cost", "execution_ms", "expires_at"))
         quote = ExecutionQuote(
             string(quote["task_id"], path + ".task_id"), string(quote["agent_id"], path + ".agent_id"),
             integer(quote["version"], path + ".version", 1), integer(quote["compute_cost"], path + ".compute_cost"),
-            mode_prices(quote["communication_costs"], path + ".communication_costs"),
             integer(quote["execution_ms"], path + ".execution_ms"), timestamp(quote["expires_at"], path + ".expires_at"),
         )
         if quote.task_id not in task_ids or quote.agent_id not in agent_ids:
             raise InputError(path, "unknown task or agent reference")
         quotes.append(quote)
     unique(quotes, lambda v: (v.task_id, v.agent_id), "quotes")
-    ordered_agents = tuple(sorted(agents, key=lambda a: a.agent_id))
     return PlanningSnapshot(
-        2, now, skills, ordered_agents,
+        4, now, skills, tuple(sorted(agents, key=lambda a: a.agent_id)),
         tuple(sorted(tasks, key=lambda t: t.task_id)), tuple(sorted(quotes, key=lambda v: (v.task_id, v.agent_id))),
-        pairwise_distances(ordered_agents), config,
+        net, config,
     )
 
 
-def load_scenario(path: str | Path) -> PlanningSnapshot:
+def read_json(path: str | Path):
+    """Decode a JSON file, rejecting duplicate keys and NaN/Infinity."""
     def object_pairs(pairs):
         result = {}
         for key, value in pairs:
@@ -211,7 +276,10 @@ def load_scenario(path: str | Path) -> PlanningSnapshot:
         raise InputError("$", f"invalid JSON constant: {value}")
 
     try:
-        data = json.loads(Path(path).read_text(), object_pairs_hook=object_pairs, parse_constant=invalid_constant)
+        return json.loads(Path(path).read_text(), object_pairs_hook=object_pairs, parse_constant=invalid_constant)
     except (json.JSONDecodeError, UnicodeError) as exc:
         raise InputError("$", f"invalid JSON: {exc}") from exc
-    return parse_scenario(data)
+
+
+def load_scenario(path: str | Path) -> PlanningSnapshot:
+    return parse_scenario(read_json(path))

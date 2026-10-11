@@ -30,8 +30,9 @@ class PlanningResult:
 def plan(snapshot: PlanningSnapshot, solver: Solver, model_path: str | None = None) -> PlanningResult:
     generation = generate(snapshot)
     common = dict(snapshot_id=snapshot.snapshot_id, snapshot=snapshot, generation=generation)
-    if not generation.candidate_search_complete:
+    if generation.status == "GENERATION_LIMIT":
         return PlanningResult("GENERATION_LIMIT", "enumeration limit exceeded before generation", False, **common)
+    bounded = not generation.candidate_search_complete      # the pool is a subset of the committees
     if any(not report.candidates for report in generation.reports):
         return PlanningResult("INFEASIBLE", "NO_FEASIBLE_CANDIDATE", False, **common)
     solved = solver.solve(snapshot, generation, model_path)
@@ -41,11 +42,14 @@ def plan(snapshot: PlanningSnapshot, solver: Solver, model_path: str | None = No
     if solved.status in {"OPTIMAL", "FEASIBLE_LIMIT"} and solved.plan is None:
         return PlanningResult("ERROR", "SOLVER_RETURNED_NO_PLAN", False, **common, solver=solved)
     if solved.status == "OPTIMAL" or (solved.status == "FEASIBLE_LIMIT" and snapshot.config.accept_feasible):
-        return PlanningResult("PLANNED", None, True, **common, solver=solved, validation=validation)
+        return PlanningResult("PLANNED", "BOUNDED_SEARCH" if bounded else None, True, **common,
+                              solver=solved, validation=validation)
     statuses = {
         "FEASIBLE_LIMIT": ("UNRESOLVED", "FEASIBLE_INCUMBENT_NOT_ACCEPTED"),
         "NO_SOLUTION_LIMIT": ("UNRESOLVED", "SOLVER_LIMIT_WITHOUT_INCUMBENT"),
-        "INFEASIBLE": ("INFEASIBLE", "BATCH_CAPACITY_INFEASIBLE"),
+        # A pool with no plan proves nothing about the committees that were not generated.
+        "INFEASIBLE": (("UNRESOLVED", "BOUNDED_SEARCH_NO_PLAN") if bounded
+                       else ("INFEASIBLE", "BATCH_CAPACITY_INFEASIBLE")),
         "ERROR": ("ERROR", solved.error or "SOLVER_ERROR"),
     }
     status, reason = statuses.get(solved.status, ("ERROR", "UNKNOWN_SOLVER_STATUS"))

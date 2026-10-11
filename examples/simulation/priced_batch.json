@@ -1,0 +1,991 @@
+{
+  "simulation_schema_version": 1,
+  "planning": {
+    "schema_version": 4,
+    "planning_time": "2026-09-28T12:00:00Z",
+    "skills": [
+      "compute"
+    ],
+    "network": {
+      "regions": [
+        {
+          "name": "east",
+          "location": {
+            "latitude": 40.0,
+            "longitude": -75.0
+          }
+        },
+        {
+          "name": "west",
+          "location": {
+            "latitude": 37.0,
+            "longitude": -122.0
+          }
+        }
+      ],
+      "orchestrator_location": {
+        "latitude": 40.01,
+        "longitude": -75.02
+      },
+      "links": [
+        {
+          "between": [
+            "east",
+            "east"
+          ],
+          "message_price": 1,
+          "latency_ms": 2
+        },
+        {
+          "between": [
+            "east",
+            "west"
+          ],
+          "message_price": 4,
+          "latency_ms": 40
+        },
+        {
+          "between": [
+            "west",
+            "west"
+          ],
+          "message_price": 1,
+          "latency_ms": 2
+        }
+      ]
+    },
+    "agents": [
+      {
+        "agent_id": "a1",
+        "version": 1,
+        "skills": [
+          "compute"
+        ],
+        "capacity_slots": 2,
+        "available_slots": 2,
+        "modes": [
+          "direct",
+          "cft",
+          "bft"
+        ],
+        "executors": [
+          "math-answer-v1",
+          "code-function-v1"
+        ],
+        "result_policies": [
+          "final-answer-v1",
+          "test-agreement-v1"
+        ],
+        "location": {
+          "latitude": 40.0,
+          "longitude": -75.0
+        },
+        "public_identity": "agent-key-1",
+        "available": true,
+        "last_heartbeat": "2026-09-28T12:00:00Z"
+      },
+      {
+        "agent_id": "a2",
+        "version": 1,
+        "skills": [
+          "compute"
+        ],
+        "capacity_slots": 2,
+        "available_slots": 2,
+        "modes": [
+          "direct",
+          "cft",
+          "bft"
+        ],
+        "executors": [
+          "math-answer-v1",
+          "code-function-v1"
+        ],
+        "result_policies": [
+          "final-answer-v1",
+          "test-agreement-v1"
+        ],
+        "location": {
+          "latitude": 37.0,
+          "longitude": -122.0
+        },
+        "public_identity": "agent-key-2",
+        "available": true,
+        "last_heartbeat": "2026-09-28T12:00:00Z"
+      },
+      {
+        "agent_id": "a3",
+        "version": 1,
+        "skills": [
+          "compute"
+        ],
+        "capacity_slots": 2,
+        "available_slots": 2,
+        "modes": [
+          "direct",
+          "cft",
+          "bft"
+        ],
+        "executors": [
+          "math-answer-v1",
+          "code-function-v1"
+        ],
+        "result_policies": [
+          "final-answer-v1",
+          "test-agreement-v1"
+        ],
+        "location": {
+          "latitude": 40.0,
+          "longitude": -75.0
+        },
+        "public_identity": "agent-key-3",
+        "available": true,
+        "last_heartbeat": "2026-09-28T12:00:00Z"
+      },
+      {
+        "agent_id": "a4",
+        "version": 1,
+        "skills": [
+          "compute"
+        ],
+        "capacity_slots": 2,
+        "available_slots": 2,
+        "modes": [
+          "direct",
+          "cft",
+          "bft"
+        ],
+        "executors": [
+          "math-answer-v1",
+          "code-function-v1"
+        ],
+        "result_policies": [
+          "final-answer-v1",
+          "test-agreement-v1"
+        ],
+        "location": {
+          "latitude": 37.0,
+          "longitude": -122.0
+        },
+        "public_identity": "agent-key-4",
+        "available": true,
+        "last_heartbeat": "2026-09-28T12:00:00Z"
+      },
+      {
+        "agent_id": "a5",
+        "version": 1,
+        "skills": [
+          "compute"
+        ],
+        "capacity_slots": 2,
+        "available_slots": 2,
+        "modes": [
+          "direct",
+          "cft",
+          "bft"
+        ],
+        "executors": [
+          "math-answer-v1",
+          "code-function-v1"
+        ],
+        "result_policies": [
+          "final-answer-v1",
+          "test-agreement-v1"
+        ],
+        "location": {
+          "latitude": 40.0,
+          "longitude": -75.0
+        },
+        "public_identity": "agent-key-5",
+        "available": true,
+        "last_heartbeat": "2026-09-28T12:00:00Z"
+      },
+      {
+        "agent_id": "a6",
+        "version": 1,
+        "skills": [
+          "compute"
+        ],
+        "capacity_slots": 2,
+        "available_slots": 2,
+        "modes": [
+          "direct",
+          "cft",
+          "bft"
+        ],
+        "executors": [
+          "math-answer-v1",
+          "code-function-v1"
+        ],
+        "result_policies": [
+          "final-answer-v1",
+          "test-agreement-v1"
+        ],
+        "location": {
+          "latitude": 37.0,
+          "longitude": -122.0
+        },
+        "public_identity": "agent-key-6",
+        "available": true,
+        "last_heartbeat": "2026-09-28T12:00:00Z"
+      },
+      {
+        "agent_id": "a7",
+        "version": 1,
+        "skills": [
+          "compute"
+        ],
+        "capacity_slots": 2,
+        "available_slots": 2,
+        "modes": [
+          "direct",
+          "cft",
+          "bft"
+        ],
+        "executors": [
+          "math-answer-v1",
+          "code-function-v1"
+        ],
+        "result_policies": [
+          "final-answer-v1",
+          "test-agreement-v1"
+        ],
+        "location": {
+          "latitude": 40.0,
+          "longitude": -75.0
+        },
+        "public_identity": "agent-key-7",
+        "available": true,
+        "last_heartbeat": "2026-09-28T12:00:00Z"
+      },
+      {
+        "agent_id": "a8",
+        "version": 1,
+        "skills": [
+          "compute"
+        ],
+        "capacity_slots": 2,
+        "available_slots": 2,
+        "modes": [
+          "direct",
+          "cft",
+          "bft"
+        ],
+        "executors": [
+          "math-answer-v1",
+          "code-function-v1"
+        ],
+        "result_policies": [
+          "final-answer-v1",
+          "test-agreement-v1"
+        ],
+        "location": {
+          "latitude": 37.0,
+          "longitude": -122.0
+        },
+        "public_identity": "agent-key-8",
+        "available": true,
+        "last_heartbeat": "2026-09-28T12:00:00Z"
+      },
+      {
+        "agent_id": "a9",
+        "version": 1,
+        "skills": [
+          "compute"
+        ],
+        "capacity_slots": 2,
+        "available_slots": 2,
+        "modes": [
+          "direct",
+          "cft",
+          "bft"
+        ],
+        "executors": [
+          "math-answer-v1",
+          "code-function-v1"
+        ],
+        "result_policies": [
+          "final-answer-v1",
+          "test-agreement-v1"
+        ],
+        "location": {
+          "latitude": 40.0,
+          "longitude": -75.0
+        },
+        "public_identity": "agent-key-9",
+        "available": true,
+        "last_heartbeat": "2026-09-28T12:00:00Z"
+      }
+    ],
+    "tasks": [
+      {
+        "task_id": "m1",
+        "version": 1,
+        "required_skills": [
+          "compute"
+        ],
+        "input_ref": "artifact:math",
+        "input_digest": "978df7e1eaadeba4ceb973bf7150ed77d6da6152ccb64d1c54ac1366d48d10b4",
+        "budget": 50000,
+        "deadline_at": "2026-09-28T12:01:00Z",
+        "allowed_modes": [
+          "direct"
+        ],
+        "fault_tolerance": 0,
+        "executor": "math-answer-v1",
+        "result_policy": "final-answer-v1",
+        "client_location": {
+          "latitude": 40.05,
+          "longitude": -75.05
+        }
+      },
+      {
+        "task_id": "m2",
+        "version": 1,
+        "required_skills": [
+          "compute"
+        ],
+        "input_ref": "artifact:math",
+        "input_digest": "978df7e1eaadeba4ceb973bf7150ed77d6da6152ccb64d1c54ac1366d48d10b4",
+        "budget": 200000,
+        "deadline_at": "2026-09-28T12:03:00Z",
+        "allowed_modes": [
+          "bft"
+        ],
+        "fault_tolerance": 1,
+        "executor": "math-answer-v1",
+        "result_policy": "final-answer-v1",
+        "client_location": {
+          "latitude": 40.05,
+          "longitude": -75.05
+        }
+      },
+      {
+        "task_id": "c1",
+        "version": 1,
+        "required_skills": [
+          "compute"
+        ],
+        "input_ref": "artifact:code",
+        "input_digest": "8288cc8e48a7b7cf0cb464d8cffc2c5665f631b4c69c02d8a097590380bb5a95",
+        "budget": 200000,
+        "deadline_at": "2026-09-28T12:05:00Z",
+        "allowed_modes": [
+          "cft"
+        ],
+        "fault_tolerance": 1,
+        "executor": "code-function-v1",
+        "result_policy": "test-agreement-v1",
+        "client_location": {
+          "latitude": 40.05,
+          "longitude": -75.05
+        }
+      },
+      {
+        "task_id": "c2",
+        "version": 1,
+        "required_skills": [
+          "compute"
+        ],
+        "input_ref": "artifact:code",
+        "input_digest": "8288cc8e48a7b7cf0cb464d8cffc2c5665f631b4c69c02d8a097590380bb5a95",
+        "budget": 50000,
+        "deadline_at": "2026-09-28T12:02:00Z",
+        "allowed_modes": [
+          "direct"
+        ],
+        "fault_tolerance": 0,
+        "executor": "code-function-v1",
+        "result_policy": "test-agreement-v1",
+        "client_location": {
+          "latitude": 40.05,
+          "longitude": -75.05
+        }
+      }
+    ],
+    "quotes": [
+      {
+        "task_id": "c1",
+        "agent_id": "a1",
+        "version": 1,
+        "compute_cost": 4792,
+        "execution_ms": 9149,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "c1",
+        "agent_id": "a2",
+        "version": 1,
+        "compute_cost": 6418,
+        "execution_ms": 28489,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "c1",
+        "agent_id": "a3",
+        "version": 1,
+        "compute_cost": 39206,
+        "execution_ms": 37489,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "c1",
+        "agent_id": "a4",
+        "version": 1,
+        "compute_cost": 58203,
+        "execution_ms": 27982,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "c1",
+        "agent_id": "a5",
+        "version": 1,
+        "compute_cost": 41390,
+        "execution_ms": 81806,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "c1",
+        "agent_id": "a6",
+        "version": 1,
+        "compute_cost": 338858,
+        "execution_ms": 334518,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "c1",
+        "agent_id": "a7",
+        "version": 1,
+        "compute_cost": 503995,
+        "execution_ms": 246120,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "c1",
+        "agent_id": "a8",
+        "version": 1,
+        "compute_cost": 1363,
+        "execution_ms": 11521,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "c1",
+        "agent_id": "a9",
+        "version": 1,
+        "compute_cost": 31140,
+        "execution_ms": 213929,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "c2",
+        "agent_id": "a1",
+        "version": 1,
+        "compute_cost": 4792,
+        "execution_ms": 9149,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "c2",
+        "agent_id": "a2",
+        "version": 1,
+        "compute_cost": 6418,
+        "execution_ms": 28489,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "c2",
+        "agent_id": "a3",
+        "version": 1,
+        "compute_cost": 39206,
+        "execution_ms": 37489,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "c2",
+        "agent_id": "a4",
+        "version": 1,
+        "compute_cost": 58203,
+        "execution_ms": 27982,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "c2",
+        "agent_id": "a5",
+        "version": 1,
+        "compute_cost": 41390,
+        "execution_ms": 81806,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "c2",
+        "agent_id": "a6",
+        "version": 1,
+        "compute_cost": 338858,
+        "execution_ms": 334518,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "c2",
+        "agent_id": "a7",
+        "version": 1,
+        "compute_cost": 503995,
+        "execution_ms": 246120,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "c2",
+        "agent_id": "a8",
+        "version": 1,
+        "compute_cost": 1363,
+        "execution_ms": 11521,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "c2",
+        "agent_id": "a9",
+        "version": 1,
+        "compute_cost": 31140,
+        "execution_ms": 213929,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "m1",
+        "agent_id": "a1",
+        "version": 1,
+        "compute_cost": 3031,
+        "execution_ms": 5872,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "m1",
+        "agent_id": "a2",
+        "version": 1,
+        "compute_cost": 4023,
+        "execution_ms": 17946,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "m1",
+        "agent_id": "a3",
+        "version": 1,
+        "compute_cost": 24607,
+        "execution_ms": 23675,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "m1",
+        "agent_id": "a4",
+        "version": 1,
+        "compute_cost": 36917,
+        "execution_ms": 17843,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "m1",
+        "agent_id": "a5",
+        "version": 1,
+        "compute_cost": 14924,
+        "execution_ms": 28974,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "m1",
+        "agent_id": "a6",
+        "version": 1,
+        "compute_cost": 121606,
+        "execution_ms": 118144,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "m1",
+        "agent_id": "a7",
+        "version": 1,
+        "compute_cost": 179264,
+        "execution_ms": 86383,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "m1",
+        "agent_id": "a8",
+        "version": 1,
+        "compute_cost": 716,
+        "execution_ms": 6920,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "m1",
+        "agent_id": "a9",
+        "version": 1,
+        "compute_cost": 10966,
+        "execution_ms": 76180,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "m2",
+        "agent_id": "a1",
+        "version": 1,
+        "compute_cost": 3031,
+        "execution_ms": 5872,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "m2",
+        "agent_id": "a2",
+        "version": 1,
+        "compute_cost": 4023,
+        "execution_ms": 17946,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "m2",
+        "agent_id": "a3",
+        "version": 1,
+        "compute_cost": 24607,
+        "execution_ms": 23675,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "m2",
+        "agent_id": "a4",
+        "version": 1,
+        "compute_cost": 36917,
+        "execution_ms": 17843,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "m2",
+        "agent_id": "a5",
+        "version": 1,
+        "compute_cost": 14924,
+        "execution_ms": 28974,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "m2",
+        "agent_id": "a6",
+        "version": 1,
+        "compute_cost": 121606,
+        "execution_ms": 118144,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "m2",
+        "agent_id": "a7",
+        "version": 1,
+        "compute_cost": 179264,
+        "execution_ms": 86383,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "m2",
+        "agent_id": "a8",
+        "version": 1,
+        "compute_cost": 716,
+        "execution_ms": 6920,
+        "expires_at": "2026-09-28T13:00:00Z"
+      },
+      {
+        "task_id": "m2",
+        "agent_id": "a9",
+        "version": 1,
+        "compute_cost": 10966,
+        "execution_ms": 76180,
+        "expires_at": "2026-09-28T13:00:00Z"
+      }
+    ],
+    "config": {
+      "credit_unit": "microdollar",
+      "setup_ms": 10,
+      "agreement_ms": {
+        "direct": {
+          "0": 0
+        },
+        "cft": {
+          "0": 20,
+          "1": 50
+        },
+        "bft": {
+          "0": 40,
+          "1": 100
+        }
+      },
+      "bound_provenance": "assumed",
+      "heartbeat_max_age_ms": 60000,
+      "generation_limit": 100000,
+      "solver_time_limit_ms": 30000,
+      "seed": 0,
+      "accept_feasible": false,
+      "search": "auto"
+    }
+  },
+  "inputs": {
+    "artifact:math": {
+      "expression": "3/4 + 1/6 * (2 - 5)"
+    },
+    "artifact:code": {
+      "tests": [
+        {
+          "x": 0,
+          "expected": 1
+        },
+        {
+          "x": 1,
+          "expected": 2
+        },
+        {
+          "x": 2,
+          "expected": 5
+        },
+        {
+          "x": -3,
+          "expected": 10
+        }
+      ],
+      "probes": [
+        5,
+        10,
+        -7,
+        100
+      ],
+      "solution": "x*x+1"
+    }
+  },
+  "simulation": {
+    "planning_delay_ms": 0,
+    "stop_grace_ms": 1000,
+    "agreement_backend": "central-sim-v1",
+    "latency_model": {
+      "seed": 1,
+      "replications": 500,
+      "profiles": [
+        {
+          "name": "llama8b-instruct-h100",
+          "ttft_ms": 6.4,
+          "prefill_ms_per_1k_tokens": 14.2,
+          "tpot_ms": 4.58,
+          "jitter_sigma": 0.0,
+          "output_tokens": {
+            "code": {
+              "kind": "exponential",
+              "mean": 877.0,
+              "max": 8192.0
+            },
+            "math": {
+              "kind": "exponential",
+              "mean": 553.0,
+              "max": 8192.0
+            }
+          }
+        },
+        {
+          "name": "llama8b-instruct-l40s",
+          "ttft_ms": 3.6,
+          "prefill_ms_per_1k_tokens": 47.8,
+          "tpot_ms": 14.12,
+          "jitter_sigma": 0.0,
+          "output_tokens": {
+            "code": {
+              "kind": "exponential",
+              "mean": 877.0,
+              "max": 8192.0
+            },
+            "math": {
+              "kind": "exponential",
+              "mean": 553.0,
+              "max": 8192.0
+            }
+          }
+        },
+        {
+          "name": "llama70b-instruct-2xh100",
+          "ttft_ms": 9.2,
+          "prefill_ms_per_1k_tokens": 79.3,
+          "tpot_ms": 18.74,
+          "jitter_sigma": 0.0,
+          "output_tokens": {
+            "code": {
+              "kind": "exponential",
+              "mean": 877.0,
+              "max": 8192.0
+            },
+            "math": {
+              "kind": "exponential",
+              "mean": 553.0,
+              "max": 8192.0
+            }
+          }
+        },
+        {
+          "name": "llama70b-instruct-4xh100",
+          "ttft_ms": 12.6,
+          "prefill_ms_per_1k_tokens": 40.3,
+          "tpot_ms": 13.88,
+          "jitter_sigma": 0.0,
+          "output_tokens": {
+            "code": {
+              "kind": "exponential",
+              "mean": 877.0,
+              "max": 8192.0
+            },
+            "math": {
+              "kind": "exponential",
+              "mean": 553.0,
+              "max": 8192.0
+            }
+          }
+        },
+        {
+          "name": "r1distill8b-h100",
+          "ttft_ms": 6.4,
+          "prefill_ms_per_1k_tokens": 14.2,
+          "tpot_ms": 4.58,
+          "jitter_sigma": 0.0,
+          "output_tokens": {
+            "code": {
+              "kind": "exponential",
+              "mean": 7737.0,
+              "max": 32768.0
+            },
+            "math": {
+              "kind": "exponential",
+              "mean": 2704.0,
+              "max": 32768.0
+            }
+          }
+        },
+        {
+          "name": "r1distill70b-2xh100",
+          "ttft_ms": 9.2,
+          "prefill_ms_per_1k_tokens": 79.3,
+          "tpot_ms": 18.74,
+          "jitter_sigma": 0.0,
+          "output_tokens": {
+            "code": {
+              "kind": "exponential",
+              "mean": 7737.0,
+              "max": 32768.0
+            },
+            "math": {
+              "kind": "exponential",
+              "mean": 2704.0,
+              "max": 32768.0
+            }
+          }
+        },
+        {
+          "name": "r1distill70b-4xh100",
+          "ttft_ms": 12.6,
+          "prefill_ms_per_1k_tokens": 40.3,
+          "tpot_ms": 13.88,
+          "jitter_sigma": 0.0,
+          "output_tokens": {
+            "code": {
+              "kind": "exponential",
+              "mean": 7737.0,
+              "max": 32768.0
+            },
+            "math": {
+              "kind": "exponential",
+              "mean": 2704.0,
+              "max": 32768.0
+            }
+          }
+        },
+        {
+          "name": "deepseek-v4flash-api",
+          "ttft_ms": 1010.0,
+          "prefill_ms_per_1k_tokens": 0.0,
+          "tpot_ms": 4.69,
+          "jitter_sigma": 0.0,
+          "output_tokens": {
+            "code": {
+              "kind": "exponential",
+              "mean": 960.0,
+              "max": 8192.0
+            },
+            "math": {
+              "kind": "exponential",
+              "mean": 553.0,
+              "max": 8192.0
+            }
+          }
+        },
+        {
+          "name": "deepseek-v4pro-api",
+          "ttft_ms": 1970.0,
+          "prefill_ms_per_1k_tokens": 0.0,
+          "tpot_ms": 11.83,
+          "jitter_sigma": 0.0,
+          "output_tokens": {
+            "code": {
+              "kind": "exponential",
+              "mean": 7737.0,
+              "max": 32768.0
+            },
+            "math": {
+              "kind": "exponential",
+              "mean": 2704.0,
+              "max": 32768.0
+            }
+          }
+        }
+      ],
+      "agents": [
+        {
+          "agent_id": "a1",
+          "profile": "llama8b-instruct-h100"
+        },
+        {
+          "agent_id": "a2",
+          "profile": "llama8b-instruct-l40s"
+        },
+        {
+          "agent_id": "a3",
+          "profile": "llama70b-instruct-2xh100"
+        },
+        {
+          "agent_id": "a4",
+          "profile": "llama70b-instruct-4xh100"
+        },
+        {
+          "agent_id": "a5",
+          "profile": "r1distill8b-h100"
+        },
+        {
+          "agent_id": "a6",
+          "profile": "r1distill70b-2xh100"
+        },
+        {
+          "agent_id": "a7",
+          "profile": "r1distill70b-4xh100"
+        },
+        {
+          "agent_id": "a8",
+          "profile": "deepseek-v4flash-api"
+        },
+        {
+          "agent_id": "a9",
+          "profile": "deepseek-v4pro-api"
+        }
+      ],
+      "tasks": [
+        {
+          "task_id": "c1",
+          "prompt_tokens": 700
+        },
+        {
+          "task_id": "c2",
+          "prompt_tokens": 700
+        },
+        {
+          "task_id": "m1",
+          "prompt_tokens": 200
+        },
+        {
+          "task_id": "m2",
+          "prompt_tokens": 200
+        }
+      ]
+    }
+  }
+}

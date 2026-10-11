@@ -1,8 +1,5 @@
-from collections import Counter
 from copy import deepcopy
 from dataclasses import replace
-from itertools import combinations, product
-import random
 
 import pytest
 
@@ -13,108 +10,67 @@ from bft_mas.domain import AssignmentPlan, Mode, SolveResult, objective
 from bft_mas.interfaces.scenario import parse_scenario
 from bft_mas.optimization.scip import ScipSolver, map_status
 from bft_mas.optimization.validator import validate_plan
+import oracle
+from scenarios import at, random_scenario
 
 
-@pytest.mark.parametrize("name,status,cost", [("direct", "PLANNED", 10), ("cft_f1", "PLANNED", 36),
-                                            ("bft_f1", "PLANNED", 52), ("infeasible_capacity", "INFEASIBLE", None),
-                                            ("feasible_capacity", "PLANNED", 62)])
-def test_acceptance_examples(scenario, name, status, cost):
+@pytest.mark.parametrize("name,status,planned,actual", [
+    ("direct", "PLANNED", 15, 15), ("cft_f1", "PLANNED", 49, 49), ("bft_f1", "PLANNED", 90, 78),
+    ("infeasible_capacity", "INFEASIBLE", None, None), ("feasible_capacity", "PLANNED", 114, 102)])
+def test_acceptance_examples(scenario, name, status, planned, actual):
     result = plan_snapshot(parse_scenario(scenario(name)))
     assert result.planning_status == status, result
-    if cost is not None:
+    if planned is not None:
         assert result.solver.status == "OPTIMAL"
-        assert result.solver.plan.objective.monetary_cost == cost
+        assert result.solver.plan.objective.planned_cost == planned
+        assert result.solver.plan.objective.actual_cost == actual
         assert result.validation.valid and result.accepted
         assert result.solver.gap == 0
-        assert result.solver.scaled_bound == pytest.approx(
-            result.solver.plan.objective.scaled_total, rel=0, abs=1e-7)
+        assert result.solver.bound == pytest.approx(planned, rel=0, abs=1e-7)
     else:
         assert result.reason == "BATCH_CAPACITY_INFEASIBLE"
         assert result.solver.status == "INFEASIBLE"
 
 
-def exhaustive_objective(snapshot):
-    """Independent tiny-instance oracle, constructing its own groups and costs."""
-    costs = {(q.task_id, q.agent_id): q for q in snapshot.quotes}
-    distance = {(d.agent_a, d.agent_b): d.value for d in snapshot.distances}
-    choices = []
-    for task in snapshot.tasks:
-        options = []
-        for mode in task.allowed_modes:
-            size = {Mode.DIRECT: 1, Mode.CFT: 2 * task.fault_tolerance + 1,
-                    Mode.BFT: 3 * task.fault_tolerance + 1}[mode]
-            for members in combinations(snapshot.agents, size):
-                if any(not task.required_skills <= a.skills or mode not in a.modes for a in members):
-                    continue
-                quotes = [costs[task.task_id, a.agent_id] for a in members]
-                price = sum(q.compute_cost + dict(q.communication_costs).get(mode, 0) for q in quotes)
-                if price > task.budget:
-                    continue
-                latency = snapshot.config.setup_ms + max(q.execution_ms for q in quotes) + dict(snapshot.config.agreement_ms)[mode]
-                if latency / 1000 > (task.deadline_at - snapshot.planning_time).total_seconds():
-                    continue
-                diameter = max((distance[tuple(sorted((a.agent_id, b.agent_id)))]
-                                for a, b in combinations(members, 2)), default=0)
-                objective_value = price * snapshot.config.lambda_denominator + diameter * snapshot.config.lambda_numerator
-                options.append((tuple(a.agent_id for a in members), objective_value))
-        choices.append(options)
-    best = None
-    capacities = {a.agent_id: a.available_slots for a in snapshot.agents}
-    for assignment in product(*choices):
-        usage = Counter(a for members, _ in assignment for a in members)
-        if any(count > capacities[a] for a, count in usage.items()):
-            continue
-        value = sum(value for _, value in assignment)
-        best = value if best is None else min(best, value)
-    return best
+def test_examples_have_a_unique_best_plan(scenario):
+    """Membership and leaders of the examples do not depend on the solver's tie-breaking."""
+    plan = plan_snapshot(parse_scenario(scenario("feasible_capacity"))).solver.plan
+    assert {c.task_id: (c.members, c.leader) for c in plan.selected} == {
+        "task-1": (("a1", "a2", "a3", "a4"), "a1"), "task-2": (("a5",), "a5")}
+    plan = plan_snapshot(parse_scenario(scenario("direct"))).solver.plan
+    assert plan.selected[0].members == ("a1",)
 
 
 @pytest.mark.parametrize("seed", range(40))
 def test_matches_exhaustive_oracle(scenario, seed):
-    rng = random.Random(seed)
-    data = scenario("feasible_capacity")
-    data["tasks"] = [deepcopy(data["tasks"][0]) for _ in range(rng.randint(1, 3))]
-    for index, task in enumerate(data["tasks"]):
-        task["task_id"] = f"t{index}"
-        task["fault_tolerance"] = rng.randint(0, 1)
-        task["allowed_modes"] = ["cft", "bft"] if task["fault_tolerance"] else ["direct", "cft", "bft"]
-        task["budget"] = rng.randint(10, 80)
-    for agent in data["agents"]:
-        agent["available_slots"] = rng.randint(0, 1)
-        agent["modes"] = rng.sample(["direct", "cft", "bft"], rng.randint(1, 3))
-        if rng.random() < 0.15:
-            agent["skills"] = []
-    data["quotes"] = [dict(task_id=t["task_id"], agent_id=a["agent_id"], version=1,
-                           compute_cost=rng.randint(0, 20), communication_costs={"cft": rng.randint(0, 3), "bft": rng.randint(0, 5)},
-                           execution_ms=100, expires_at="2026-09-28T12:01:00Z")
-                      for t in data["tasks"] for a in data["agents"]]
-    for agent in data["agents"]:
-        agent["location"] = {"latitude": rng.uniform(0, 0.001), "longitude": rng.uniform(0, 0.001)}
-    data["config"]["lambda"] = {"numerator": rng.randint(0, 10), "denominator": rng.randint(1, 10)}
-    snapshot = parse_scenario(data)
-    expected = exhaustive_objective(snapshot)
+    snapshot = parse_scenario(random_scenario(scenario, seed))
+    expected = oracle.exhaustive_plan_cost(snapshot)
     result = plan_snapshot(snapshot)
     if expected is None:
         assert result.planning_status == "INFEASIBLE"
     else:
         assert result.planning_status == "PLANNED", result
-        assert result.solver.plan.objective.scaled_total == expected
+        assert result.solver.plan.objective.planned_cost == expected
         assert result.validation.valid
+        # Among equal-cost plans, the planner returns the one that is first by rule.
+        assert result.solver.tie_break == "LEXICOGRAPHIC"
+        assert {c.task_id: (c.mode, c.members) for c in result.solver.plan.selected} == oracle.lexicographic_optimum(snapshot)
 
 
-def test_lambda_changes_committee(scenario):
+def test_message_price_changes_committee(scenario):
+    """A cheap agent in another region is worth choosing only while messages to it are cheap."""
     data = scenario("bft_f1")
     data["tasks"][0].update(allowed_modes=["cft"])
+    data["agents"][3]["location"] = at("west")
     for q in data["quotes"]:
-        q["compute_cost"] = 1 if q["agent_id"] == "a1" else 5
-    data["agents"][0]["location"] = {"latitude": 1, "longitude": 1}
-    data["config"]["lambda"] = {"numerator": 0, "denominator": 1}
+        q["compute_cost"] = 1 if q["agent_id"] == "a4" else 10
+    data["network"]["links"][1].update(message_price=1)            # east-west as cheap as a local message
     cheap = plan_snapshot(parse_scenario(data)).solver.plan.selected[0]
-    assert "a1" in cheap.members
-    data["config"]["lambda"] = {"numerator": 1, "denominator": 1}
+    assert "a4" in cheap.members
+    data["network"]["links"][1].update(message_price=4)
     local = plan_snapshot(parse_scenario(data)).solver.plan.selected[0]
-    assert "a1" not in local.members
-    assert local.total_cost > cheap.total_cost and local.diameter < cheap.diameter
+    assert local.members == ("a1", "a2", "a3")
+    assert local.compute_cost > cheap.compute_cost and local.communication_cost < 21 + cheap.communication_cost
 
 
 def test_expensive_alternate_preserved_for_capacity(scenario):
@@ -157,7 +113,7 @@ def test_limited_incumbent_requires_acceptance(scenario):
     class LimitedSolver:
         def solve(self, snapshot, generation, model_path=None):
             selected = tuple(r.candidates[0] for r in generation.reports)
-            incumbent = AssignmentPlan(snapshot.snapshot_id, selected, objective(selected, snapshot.config))
+            incumbent = AssignmentPlan(snapshot.snapshot_id, selected, objective(selected))
             return SolveResult("FEASIBLE_LIMIT", "timelimit", incumbent)
     result = plan(snapshot, LimitedSolver())
     assert result.planning_status == "UNRESOLVED" and not result.accepted
@@ -174,7 +130,7 @@ def test_numeric_range_guard(scenario):
         q["compute_cost"] = 10**15
     result = plan_snapshot(parse_scenario(data))
     assert result.planning_status == "ERROR"
-    assert "scaled objective range" in result.reason
+    assert "objective range" in result.reason
 
 
 def test_incomplete_generation_rejected_by_adapter(scenario):
@@ -185,8 +141,9 @@ def test_incomplete_generation_rejected_by_adapter(scenario):
 
 
 @pytest.mark.parametrize("field,value", [
-    ("total_cost", 0), ("compute_cost", 0), ("communication_cost", 0), ("diameter", 0),
-    ("latency_ms", 0), ("scaled_objective", 0), ("candidate_id", "fake"),
+    ("total_cost", 0), ("compute_cost", 0), ("orchestration_cost", 0), ("agreement_cost", 0),
+    ("result_cost", 0), ("communication_cost", 0), ("actual_agreement_cost", 0), ("actual_total_cost", 0),
+    ("latency_ms", 0), ("leader", "a2"), ("leader", "absent"), ("candidate_id", "fake"),
     ("quote_references", ()), ("members", ("a1", "a1", "a2", "a3")),
     ("members", ("a1", "a2", "a3", "absent")), ("f", 0), ("mode", Mode.DIRECT),
 ])
@@ -203,17 +160,45 @@ def test_validator_checks_coverage_snapshot_objective_and_capacity(scenario):
     assert not validate_plan(replace(good, selected=()), snapshot).valid
     assert not validate_plan(replace(good, selected=good.selected * 2), snapshot).valid
     assert not validate_plan(replace(good, snapshot_id="wrong"), snapshot).valid
-    assert not validate_plan(replace(good, objective=replace(good.objective, scaled_total=0)), snapshot).valid
+    assert not validate_plan(replace(good, objective=replace(good.objective, planned_cost=0)), snapshot).valid
+    assert not validate_plan(replace(good, objective=replace(good.objective, actual_cost=0)), snapshot).valid
     snapshot = replace(snapshot, agents=(replace(snapshot.agents[0], available_slots=0),) + snapshot.agents[1:])
     report = validate_plan(good, snapshot)
     assert "a1:CAPACITY_EXCEEDED" in report.errors
+
+
+def test_validator_recomputes_costs_from_the_network(scenario):
+    data = scenario()
+    data["tasks"][0]["budget"] = 1000                              # keep the dearer network within budget
+    snapshot = parse_scenario(data)
+    good = plan_snapshot(snapshot).solver.plan
+    links = snapshot.network.links
+    dearer = replace(snapshot.network, links=(replace(links[0], message_price=2),) + links[1:])
+    report = validate_plan(good, replace(snapshot, network=dearer))
+    assert "task-1:CANDIDATE_METADATA_MISMATCH" in report.errors
+    slower = replace(snapshot.network, links=(replace(links[0], latency_ms=3),) + links[1:])
+    assert "task-1:CANDIDATE_METADATA_MISMATCH" in validate_plan(good, replace(snapshot, network=slower)).errors
+    missing = replace(snapshot.network, links=links[1:])           # an internally built snapshot may lack a link
+    assert "task-1:NETWORK_INCOMPLETE" in validate_plan(good, replace(snapshot, network=missing)).errors
+
+
+def test_validator_recomputes_regions_from_coordinates(scenario):
+    snapshot = parse_scenario(scenario())
+    good = plan_snapshot(snapshot).solver.plan
+    moved = replace(snapshot.agents[0], region="west")              # the stored region disagrees with the location
+    report = validate_plan(good, replace(snapshot, agents=(moved,) + snapshot.agents[1:]))
+    assert "task-1:REGION_MISMATCH" in report.errors
+    report = validate_plan(good, replace(snapshot, network=replace(snapshot.network, orchestrator_region="west")))
+    assert "task-1:REGION_MISMATCH" in report.errors
+    report = validate_plan(good, replace(snapshot, tasks=(replace(snapshot.tasks[0], client_region="west"),)))
+    assert "task-1:REGION_MISMATCH" in report.errors
 
 
 def test_invalid_incumbent_never_accepted(scenario):
     snapshot = parse_scenario(scenario())
     class BadSolver:
         def solve(self, snapshot, generation, model_path=None):
-            return SolveResult("OPTIMAL", "optimal", AssignmentPlan(snapshot.snapshot_id, (), objective((), snapshot.config)))
+            return SolveResult("OPTIMAL", "optimal", AssignmentPlan(snapshot.snapshot_id, (), objective(())))
     result = plan(snapshot, BadSolver())
     assert result.planning_status == "ERROR" and not result.accepted
     assert result.reason == "PLAN_VALIDATION_FAILED"

@@ -6,6 +6,7 @@ from bft_mas.application import plan
 from bft_mas.candidates import generate
 from bft_mas.domain import Mode
 from bft_mas.interfaces.scenario import parse_scenario
+from scenarios import at
 
 
 def test_bft_fixture(scenario):
@@ -13,10 +14,12 @@ def test_bft_fixture(scenario):
     assert result.candidate_search_complete
     assert result.estimated_groups == 1
     candidate, = result.reports[0].candidates
-    assert candidate.members == ("a1", "a2", "a3", "a4")
-    assert (candidate.compute_cost, candidate.communication_cost, candidate.total_cost) == (40, 12, 52)
-    assert (candidate.latency_ms, candidate.diameter) == (710, 334)
-    assert candidate.scaled_objective == 52334
+    assert candidate.members == ("a1", "a2", "a3", "a4") and candidate.leader == "a1"
+    assert (candidate.compute_cost, candidate.orchestration_cost, candidate.agreement_cost,
+            candidate.result_cost) == (40, 10, 36, 4)
+    assert (candidate.communication_cost, candidate.total_cost) == (50, 90)
+    assert (candidate.actual_agreement_cost, candidate.actual_total_cost) == (24, 78)
+    assert candidate.latency_ms == 10 + (2 + 500) + 5 * 2 + 2 + 100 == 624
 
 
 def test_collective_skills_are_insufficient(scenario):
@@ -31,9 +34,9 @@ def test_collective_skills_are_insufficient(scenario):
 
 
 @pytest.mark.parametrize("budget,finish,candidates,reason", [
-    (52, "2026-09-28T12:00:00.710Z", 1, None),
-    (51, "2026-09-28T12:00:00.710Z", 0, "bft:OVER_BUDGET"),
-    (52, "2026-09-28T12:00:00.709Z", 0, "bft:DEADLINE_IMPOSSIBLE"),
+    (90, "2026-09-28T12:00:00.624Z", 1, None),
+    (89, "2026-09-28T12:00:00.624Z", 0, "bft:OVER_BUDGET"),
+    (90, "2026-09-28T12:00:00.623Z", 0, "bft:DEADLINE_IMPOSSIBLE"),
 ])
 def test_budget_deadline_boundaries(scenario, budget, finish, candidates, reason):
     data = scenario()
@@ -41,7 +44,32 @@ def test_budget_deadline_boundaries(scenario, budget, finish, candidates, reason
     report = generate(parse_scenario(data)).reports[0]
     assert len(report.candidates) == candidates
     if reason:
-        assert dict(report.group_rejections)[reason] == 1
+        assert dict(report.group_rejections) == {reason: 1}
+
+
+def split_committee(scenario, **task):
+    """CFT committee with a1 near the client and orchestrator (east) and a2, a3 in the west."""
+    data = scenario("cft_f1")
+    data["agents"][1]["location"] = data["agents"][2]["location"] = at("west")
+    data["tasks"][0].update(task)
+    return generate(parse_scenario(data)).reports[0]
+
+
+def test_leader_is_the_cheapest_that_qualifies(scenario):
+    # Leading from the west costs 79 (two cheap follower links); leading from the east costs 91.
+    candidate, = split_committee(scenario).candidates
+    assert (candidate.leader, candidate.total_cost, candidate.latency_ms) == ("a2", 79, 800)
+    # A deadline the western leader misses leaves the dearer eastern leader.
+    candidate, = split_committee(scenario, deadline_at="2026-09-28T12:00:00.790Z").candidates
+    assert (candidate.leader, candidate.total_cost, candidate.latency_ms) == ("a1", 91, 762)
+
+
+def test_group_rejection_reasons(scenario):
+    late = "2026-09-28T12:00:00.790Z"
+    report = split_committee(scenario, deadline_at=late, budget=85)    # cheap leader too slow, fast leader too dear
+    assert not report.candidates and dict(report.group_rejections) == {"cft:NO_FEASIBLE_LEADER": 1}
+    report = split_committee(scenario, deadline_at="2026-09-28T12:00:00.700Z", budget=70)
+    assert dict(report.group_rejections) == {"cft:OVER_BUDGET": 1, "cft:DEADLINE_IMPOSSIBLE": 1}
 
 
 def test_zero_f_retains_distinct_modes(scenario):
@@ -52,7 +80,7 @@ def test_zero_f_retains_distinct_modes(scenario):
     assert len(candidates) == 6
     assert {c.mode for c in candidates} == set(Mode)
     assert len({c.candidate_id for c in candidates}) == 6
-    assert all(c.diameter == 0 and len(c.members) == 1 for c in candidates)
+    assert all(len(c.members) == 1 and c.leader == c.members[0] for c in candidates)
 
 
 @pytest.mark.parametrize("field,value,reason", [
@@ -70,37 +98,21 @@ def test_agent_exclusions(scenario, field, value, reason):
     assert dict(report.agent_rejections)[f"bft:{reason}"] == 1
 
 
-@pytest.mark.parametrize("change,reason", [("remove", "MISSING_QUOTE"), ("expire", "EXPIRED_QUOTE"),
-                                          ("price", "MISSING_COMMUNICATION_QUOTE")])
+@pytest.mark.parametrize("change,reason", [("remove", "MISSING_QUOTE"), ("expire", "EXPIRED_QUOTE")])
 def test_quote_exclusions(scenario, change, reason):
     data = scenario()
     if change == "remove":
         data["quotes"].pop()
-    elif change == "expire":
-        data["quotes"][0]["expires_at"] = data["planning_time"]
     else:
-        del data["quotes"][0]["communication_costs"]["bft"]
+        data["quotes"][0]["expires_at"] = data["planning_time"]
     report = generate(parse_scenario(data)).reports[0]
     assert not report.candidates
     assert dict(report.agent_rejections)[f"bft:{reason}"] == 1
 
 
-def test_unknown_topology_and_singleton(scenario):
-    data = scenario()
-    snapshot = parse_scenario(data)
-    report = generate(replace(snapshot, distances=snapshot.distances[:-1])).reports[0]
-    assert not report.candidates
-    assert dict(report.group_rejections)["bft:UNKNOWN_TOPOLOGY"] == 1
-    data = scenario("direct")
-    snapshot = replace(parse_scenario(data), distances=())
-    candidates = generate(snapshot).reports[0].candidates
-    assert len(candidates) == 2
-    assert all(c.communication_cost == 0 for c in candidates)
-
-
 def test_generation_limit_precedes_enumeration_and_solver(scenario, monkeypatch):
     data = scenario("feasible_capacity")
-    data["config"]["generation_limit"] = 9  # Five BFT groups and five direct groups.
+    data["config"].update(generation_limit=9, search="exact")  # Five BFT groups and five direct groups.
     snapshot = parse_scenario(data)
 
     def forbidden(*args, **kwargs):
