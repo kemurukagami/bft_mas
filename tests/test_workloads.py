@@ -77,14 +77,13 @@ def test_claim_digest_falls_back_to_raw_bytes():
 # -- restricted expressions (DEC-38) -------------------------------------------------------------
 
 MATH, CODE = EXECUTORS["math-answer-v1"], EXECUTORS["code-function-v1"]
-FINAL, TESTS, EXACT = RESULT_POLICIES["final-answer-v1"], RESULT_POLICIES["test-agreement-v1"], RESULT_POLICIES["exact-output-v1"]
+EXACT = RESULT_POLICIES["exact-output-v1"]
 CODE_TASK = {"tests": [{"x": 0, "expected": 1}, {"x": 1, "expected": 2}, {"x": 2, "expected": 5}],
              "probes": [5, -3], "solution": "x*x+1"}
 
 
-def validated(policy, value, payload=None):
-    raw = canonical_bytes(value)
-    return policy.validate(raw, digest(value), payload)
+def validated(policy, value):
+    return policy.validate(canonical_bytes(value), digest(value))
 
 
 def test_rational_expressions_are_exact():
@@ -130,46 +129,52 @@ def test_program_values_are_bounded():
         compile_program("1 // x")(0)
 
 
-# -- math and code workloads and their policies ----------------------------------------------------
+# -- math and code workloads under exact-output-v1 (DEC-60) ----------------------------------------
 
-def test_math_members_write_the_same_answer_differently():
+def test_math_members_write_the_same_answer_differently_and_do_not_agree():
     payload = {"expression": "3/4 + 1/6 * (2 - 5)"}
     outputs = [MATH.execute(payload, agent) for agent in ("a1", "a2", "a3", "a4")]
     assert len({o["answer"] for o in outputs}) == 4                            # four written forms
-    final_keys = {validated(FINAL, o)[0].key for o in outputs}
-    exact_keys = {validated(EXACT, o)[0].key for o in outputs}
-    assert len(final_keys) == 1 and len(exact_keys) == 4
+    assert len({validated(EXACT, o)[0].digest for o in outputs}) == 4          # so four different votes
     assert all(MATH.correct(o, payload) for o in outputs)
     assert not MATH.correct({"answer": "1/3", "reasoning": ""}, payload)
 
 
-def test_math_input_and_answers_are_checked():
+def test_identical_outputs_agree_whatever_their_spacing():
+    payload = {"expression": "3/4 + 1/6 * (2 - 5)"}
+    first, again = MATH.execute(payload, "a1"), MATH.execute(payload, "a1")
+    assert validated(EXACT, first)[0].digest == validated(EXACT, again)[0].digest
+    spaced = b'{ "reasoning" : "%s", "answer" : "%s" }' % (first["reasoning"].encode(), first["answer"].encode())
+    output, reason = EXACT.validate(spaced, digest(first))
+    assert reason is None and output.digest == digest(first)                    # canonical JSON, not normalization
+
+
+def test_math_input_is_checked_and_the_policy_does_not_read_the_answer():
     assert MATH.check_input({"expression": "1 + 2"}, "in")
     for payload in ({"expression": "1/0"}, {"expression": "x"}, {"problem": "1"}):
         with pytest.raises(InputError):
             MATH.check_input(payload, "in")
-    assert validated(FINAL, {"answer": "a quarter", "reasoning": ""}) == (None, "UNPARSEABLE_ANSWER")
-    assert validated(FINAL, {"answer": 0.25, "reasoning": ""}) == (None, "MALFORMED_OUTPUT")      # floats are not canonical
-    assert FINAL.validate(b'{"answer": "1/4"}', digest({"answer": "1/4"})) == (None, "INVALID_OUTPUT_SCHEMA")
+    # Any nonempty object is a valid vote; whether it is right is the harness's question.
+    words, reason = validated(EXACT, {"answer": "a quarter", "reasoning": ""})
+    assert reason is None and not MATH.correct(words.value, {"expression": "1/4"})
+    assert validated(EXACT, {"answer": 0.25, "reasoning": ""}) == (None, "MALFORMED_OUTPUT")      # floats are not canonical
 
 
-def test_equivalent_programs_agree_and_wrong_ones_do_not():
+def test_equivalent_programs_written_differently_do_not_agree():
     outputs = [CODE.execute(CODE_TASK, agent) for agent in ("a1", "a2", "a3", "a4")]
-    assert len({o["program"] for o in outputs}) > 1
-    assert len({validated(TESTS, o, CODE_TASK)[0].key for o in outputs}) == 1
-    assert validated(TESTS, {"program": "x*x+2"}, CODE_TASK) == (None, "FAILED_TESTS")
-    assert validated(TESTS, {"program": "open('f')"}, CODE_TASK) == (None, "INVALID_PROGRAM")
-    # Passes every test but differs on a probe: a valid result, with its own key.
-    subtle, _ = validated(TESTS, {"program": "x*x+1+x*(x-1)*(x-2)"}, CODE_TASK)
-    assert subtle is not None and subtle.key != validated(TESTS, outputs[0], CODE_TASK)[0].key
-    assert not CODE.correct(subtle.value, CODE_TASK) and all(CODE.correct(o, CODE_TASK) for o in outputs)
+    digests = {validated(EXACT, o)[0].digest for o in outputs}
+    assert len(digests) == len({o["program"] for o in outputs}) > 1
+    assert all(CODE.correct(o, CODE_TASK) for o in outputs)
+    # A program that fails a test is still a valid vote: the collector never runs the tests.
+    failing, reason = validated(EXACT, {"program": "x*x+2"})
+    assert reason is None and not CODE.correct(failing.value, CODE_TASK)
 
 
-def test_code_correctness_also_checks_inputs_the_committee_never_saw():
+def test_code_correctness_also_checks_inputs_beyond_tests_and_probes():
     # Agrees with the reference on the tests and probes (0, 1, 2, 5, -3) but not on x = 7.
     sneaky = {"program": "x*x+1+x*(x-1)*(x-2)*(x-5)*(x+3)"}
-    assert validated(TESTS, sneaky, CODE_TASK)[0].key == validated(TESTS, {"program": "x*x+1"}, CODE_TASK)[0].key
     assert not CODE.correct(sneaky, CODE_TASK)
+    assert not CODE.correct({"program": "open('f')"}, CODE_TASK)
 
 
 def test_code_input_is_checked():
@@ -182,8 +187,10 @@ def test_code_input_is_checked():
 
 
 def test_registry_pairs_and_size_limits():
+    assert set(RESULT_POLICIES) == {"exact-int-v1", "exact-output-v1"}
+    assert MATH.policies == CODE.policies == {"exact-output-v1"}
     for workload in EXECUTORS.values():
         assert workload.policies <= set(RESULT_POLICIES)
     big = {"answer": "1", "reasoning": "r" * MAX_TEXT_OUTPUT_BYTES}
-    assert validated(FINAL, big) == (None, "OUTPUT_TOO_LARGE")
+    assert validated(EXACT, big) == (None, "OUTPUT_TOO_LARGE")
     assert validated(EXACT, {}) == (None, "INVALID_OUTPUT_SCHEMA")

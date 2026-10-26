@@ -1,18 +1,19 @@
-"""Executable workloads and result policies for the simulator (archive/docs/MILESTONE_2_PLAN.md section 2, and
-the extension of DECISIONS DEC-38).
+"""Executable workloads and result policies for the simulator (archive/docs/MILESTONE_2_PLAN.md section 2, the
+extension of DECISIONS DEC-38, and DEC-60).
 
 A workload validates a task's input and produces an honest member's output. A result policy
-validates a member's raw output and gives it an *agreement key*: members vote for keys, so two
-outputs agree when their keys are equal even if their bytes differ.
+validates a member's raw output; it does not normalize it. Members vote for outputs, and two
+outputs agree only when they are identical: the same canonical JSON, so the same digest (DEC-60).
 
-| Workload | Policies | Honest outputs | Key |
-| --- | --- | --- | --- |
-| `sum-int-v1` | `exact-int-v1` | identical | the output's digest |
-| `math-answer-v1` | `final-answer-v1`, `exact-output-v1` | the same number, written differently | the exact final answer |
-| `code-function-v1` | `test-agreement-v1`, `exact-output-v1` | equivalent programs, written differently | behavior on the tests and probes |
+| Workload | Policies | Honest outputs |
+| --- | --- | --- |
+| `sum-int-v1` | `exact-int-v1` | identical |
+| `math-answer-v1` | `exact-output-v1` | the same number, written differently |
+| `code-function-v1` | `exact-output-v1` | equivalent programs, written differently |
 
-`exact-output-v1` is the byte-matching baseline: under it, honest members whose outputs differ
-in form cannot agree. The planning examples' `pure-python-v1` / `exact-v1` are declarations only.
+Honest members of the math and code workloads write the same result in different ways, as
+different models would, so they agree only when they happen to write it alike. The planning
+examples' `pure-python-v1` / `exact-v1` are declarations only.
 """
 
 from dataclasses import dataclass
@@ -83,7 +84,7 @@ class MathAnswerV1:
     """Evaluate an arithmetic expression exactly. Honest members agree on the number but write the
     answer and their reasoning differently, as different models would."""
     name, category = "math-answer-v1", "math"
-    policies = frozenset({"final-answer-v1", "exact-output-v1"})
+    policies = frozenset({"exact-output-v1"})
 
     def check_input(self, payload, path: str) -> dict:
         if not isinstance(payload, dict) or set(payload) != {"expression"}:
@@ -133,11 +134,11 @@ def _terminating_decimal(value: Fraction) -> str | None:
 
 
 class CodeFunctionV1:
-    """Write a function of an integer x. `tests` carry expected values and decide validity;
-    `probes` have no expected values and only distinguish behaviors. `solution` is the harness's
-    reference: simulated honest members rewrite it, and the collector never reads it."""
+    """Write a function of an integer x. `tests` carry expected values, and `probes` are further
+    inputs without them; both serve the harness's check. `solution` is the harness's reference:
+    simulated honest members rewrite it, and the collector never reads it."""
     name, category = "code-function-v1", "code"
-    policies = frozenset({"test-agreement-v1", "exact-output-v1"})
+    policies = frozenset({"exact-output-v1"})
 
     def check_input(self, payload, path: str) -> dict:
         if not isinstance(payload, dict) or set(payload) != {"tests", "probes", "solution"}:
@@ -179,8 +180,7 @@ class CodeFunctionV1:
 @dataclass(frozen=True)
 class ValidatedOutput:
     value: dict
-    digest: str          # of the canonical output: integrity of what was sent
-    key: str             # what members vote for
+    digest: str          # of the canonical output: what members vote for, and integrity of what was sent
 
 
 class _Rejected(ValueError):
@@ -209,11 +209,11 @@ def _strict_json(raw: bytes):
 
 
 class _Policy:
-    """Size limit, strict JSON, schema check, and digest check, in that order; then the key."""
+    """Size limit, strict JSON, schema check, and digest check, in that order."""
     name = ""
     max_bytes = MAX_TEXT_OUTPUT_BYTES
 
-    def validate(self, raw: bytes, claimed_digest, payload: dict | None = None) -> tuple[ValidatedOutput | None, str | None]:
+    def validate(self, raw: bytes, claimed_digest) -> tuple[ValidatedOutput | None, str | None]:
         if len(raw) > self.max_bytes:
             return None, "OUTPUT_TOO_LARGE"           # checked before parsing
         try:
@@ -225,10 +225,7 @@ class _Policy:
         recomputed = digest(value)
         if claimed_digest != recomputed:
             return None, "OUTPUT_DIGEST_MISMATCH"
-        key, reason = self.key(value, payload)
-        if reason is not None:
-            return None, reason
-        return ValidatedOutput(value, recomputed, key), None
+        return ValidatedOutput(value, recomputed), None
 
     def claim_digest(self, raw: bytes) -> str:
         """The digest an honest sender would claim for raw output: of its canonical form when it
@@ -241,9 +238,6 @@ class _Policy:
     def schema(self, value) -> bool:
         raise NotImplementedError
 
-    def key(self, value: dict, payload) -> tuple[str | None, str | None]:
-        return digest(value), None
-
 
 class ExactIntV1(_Policy):
     """Structure and evidence checks only: the collector never recomputes the workload."""
@@ -254,48 +248,12 @@ class ExactIntV1(_Policy):
 
 
 class ExactOutputV1(_Policy):
-    """Byte matching of the canonical output: the baseline that nondeterministic outputs defeat."""
+    """Any nonempty object. Outputs that differ in form do not agree."""
     name = "exact-output-v1"
 
     def schema(self, value) -> bool:
         return isinstance(value, dict) and bool(value)
 
 
-class FinalAnswerV1(_Policy):
-    """`{"answer": "<number>", "reasoning": "<text>"}`; members agree on the exact number."""
-    name = "final-answer-v1"
-
-    def schema(self, value) -> bool:
-        return (isinstance(value, dict) and set(value) == {"answer", "reasoning"}
-                and isinstance(value["answer"], str) and isinstance(value["reasoning"], str))
-
-    def key(self, value, payload):
-        try:
-            return digest({"answer": canonical_number(parse_answer(value["answer"]))}), None
-        except ExpressionError:
-            return None, "UNPARSEABLE_ANSWER"
-
-
-class TestAgreementV1(_Policy):
-    """`{"program": "<expression in x>"}`. A program that fails a test is not a vote; members agree
-    when their programs give the same values on every test and probe input."""
-    name = "test-agreement-v1"
-    __test__ = False             # not a pytest test class
-
-    def schema(self, value) -> bool:
-        return isinstance(value, dict) and set(value) == {"program"} and isinstance(value["program"], str)
-
-    def key(self, value, payload):
-        try:
-            program = compile_program(value["program"])
-            results = [program(test["x"]) for test in payload["tests"]]
-            if any(r != test["expected"] for r, test in zip(results, payload["tests"])):
-                return None, "FAILED_TESTS"
-            results += [program(x) for x in payload["probes"]]
-        except ExpressionError:
-            return None, "INVALID_PROGRAM"
-        return digest({"behavior": results}), None
-
-
 EXECUTORS = {w.name: w for w in (SumIntV1(), MathAnswerV1(), CodeFunctionV1())}
-RESULT_POLICIES = {p.name: p for p in (ExactIntV1(), ExactOutputV1(), FinalAnswerV1(), TestAgreementV1())}
+RESULT_POLICIES = {p.name: p for p in (ExactIntV1(), ExactOutputV1())}

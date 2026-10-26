@@ -121,9 +121,9 @@ def test_latency_model_errors(envelope, change, path):
 
 def test_executor_and_policy_must_be_a_pair(envelope):
     data = envelope("math_bft")
-    data["planning"]["tasks"][0]["result_policy"] = "test-agreement-v1"
+    data["planning"]["tasks"][0]["result_policy"] = "exact-int-v1"
     for agent in data["planning"]["agents"]:
-        agent["result_policies"].append("test-agreement-v1")
+        agent["result_policies"].append("exact-int-v1")
     with pytest.raises(InputError) as error:
         parse_simulation(data)
     assert error.value.path == "planning.tasks[0].result_policy"

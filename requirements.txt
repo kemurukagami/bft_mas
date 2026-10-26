@@ -5,3 +5,8 @@ pyscipopt==6.1.0
 numpy==2.5.3
 # WGS84 geodesics, to assign each location to its nearest region center.
 geographiclib==2.1
+# Ed25519 signatures for the networked runtime (bft_mas.network); only network/crypto.py imports it.
+cryptography==50.0.2
+# Figures for the experiment scripts in prototypes/; the package never imports it.
+# Keep aligned with project.optional-dependencies.experiments.
+matplotlib==3.11.2

@@ -141,7 +141,7 @@ def _run(sim: SimulationInput, plan: AssignmentPlan | None, planning: PlanningRe
 
 
 def _committed_value(run):
-    return None if run.committed is None else run.collector.outputs[run.committed][2]
+    return None if run.committed is None else run.collector.outputs[run.committed][1]
 
 
 def _correct(sim, task_id, value) -> bool | None:
@@ -198,9 +198,12 @@ def _report(sim, plan, engine: Engine, charges, common, wall) -> SimulationResul
     memberships, attempts, tasks = [], [], []
     for c in selected:
         run = engine.runs[c.task_id]
-        memberships.append({"task_id": c.task_id, "attempt_id": run.attempt_id, "epoch": EPOCH, "mode": str(c.mode),
-                            "f": c.f, "members": list(c.members), "leader": c.leader,
-                            "threshold": threshold(c.mode, c.f), "agreement_backend": sim.agreement_backend})
+        membership = {"task_id": c.task_id, "attempt_id": run.attempt_id, "epoch": EPOCH, "mode": str(c.mode),
+                      "f": c.f, "members": list(c.members), "leader": c.leader,
+                      "threshold": threshold(c.mode, c.f), "agreement_backend": run.backend}
+        if run.protocol:          # prepare and commit quorums of 2f+1; the client accepts f+1 equal replies
+            membership.update(reply_threshold=run.ctx.f + 1, primaries=list(run.ctx.primaries))
+        memberships.append(membership)
         members = []
         for member in c.members:
             ex = engine.executions[c.task_id, member]
@@ -224,18 +227,18 @@ def _report(sim, plan, engine: Engine, charges, common, wall) -> SimulationResul
         committed = run.collector.outputs[run.committed] if succeeded else None
         tasks.append({
             "task_id": c.task_id, "state": str(run.state), "reason": run.reason, "attempt_id": run.attempt_id,
-            "agreement_backend": sim.agreement_backend, "decided_at_us": run.decided_at,
+            "agreement_backend": run.backend, "decided_at_us": run.decided_at,
             "cleanup_at_us": run.cleanup_at,
-            # The agreed key, and the first output that voted for it, which stands for the quorum.
-            "committed": ({"key": run.committed, "member": committed[0], "digest": committed[1],
-                           "output": committed[2]} if succeeded else None),
+            # The agreed output, its digest, and the first member that sent it.
+            "committed": ({"digest": run.committed, "member": committed[0], "output": committed[1]}
+                          if succeeded else None),
             "estimated_latency_ms": c.latency_ms,
             "observed_latency_us": run.decided_at - engine.dispatch if succeeded else None,
             "agreement_latency_us": run.decided_at - run.collector.first_vote_at if succeeded else None,
             "deadline_missed": run.state == TaskState.EXPIRED,
-            "evidence": run.collector.evidence(),
+            "evidence": {**run.collector.evidence(), **({"protocol": _protocol(run)} if run.protocol else {})},
             # The harness's view; it never influences placement, admission, or votes.
-            "harness": _assessment(engine, c, run, expected, _correct(sim, c.task_id, committed and committed[2])),
+            "harness": _assessment(engine, c, run, expected, _correct(sim, c.task_id, committed and committed[1])),
         })
     succeeded = sum(t["state"] == "SUCCEEDED" for t in tasks)
     span = engine.closed_at - engine.dispatch
@@ -269,12 +272,23 @@ def _report(sim, plan, engine: Engine, charges, common, wall) -> SimulationResul
 NETWORK_FAULTS = (MessageFault, Partition)
 
 
+def _protocol(run) -> dict:
+    """`rank-pbft-sim-v1`: each member's view, decision, and proofs, and the rule's computation on the
+    decided bundle as the first member (by ID) that decided the client's result computed it."""
+    accepted = run.collector.quorum[0] if run.collector.quorum else None
+    outcome = next((m.decided[2] for _, m in sorted(run.members.items())
+                    if m.decided is not None and run.collector.quorum and m.decided[2]["result"] == accepted), None)
+    return {"primaries": list(run.ctx.primaries), "quorum": run.ctx.quorum,
+            "members": {member: m.evidence() for member, m in sorted(run.members.items())},
+            "rule": outcome}
+
+
 def _assessment(engine: Engine, candidate, run, expected: dict, correct: bool | None) -> dict:
     """Harness-only checks: the committed value against the expected answer, and the injected
     faults against the mode's fault assumptions. Faulty identities are counted, not messages."""
     faults = engine.worker_faults.get(candidate.task_id, {})
     faulty = sorted(m for m, (_, at) in faults.items() if run.decided_at is None or at <= run.decided_at)
-    malicious = sorted(m for m in faulty if faults[m][0] in ("result", "inject"))
+    malicious = sorted(m for m in faulty if faults[m][0] in ("result", "inject", "byzantine"))
     outside_crash = candidate.mode == Mode.CFT and bool(malicious)
     exceeds = len(faulty) > candidate.f
     network = sorted(f.fault_id for f in engine.sim.faults

@@ -9,8 +9,14 @@ exactly one committee per task and shared agent capacity. Small batches are solv
 exactly; batches too large to enumerate are planned by a bounded search.
 
 The package selects assignments and can execute one planned batch in a virtual-time
-simulation with a central result collector (see "Simulation"). Real workers, durable
-state, and the Paxos and PBFT protocols themselves are later milestones.
+simulation, with a central result collector or, for BFT committees, the chosen BFT
+protocol run message by message among simulated members (see "Simulation"). It can also
+run a batch over a real network: one node process per agent and an orchestrator,
+exchanging Ed25519-signed messages over TCP, with BFT committees running the same
+protocol code (see "Networked runtime"). That runtime is a first step: messages are not
+encrypted, nothing is durable, and nodes compute the workloads instead of calling a
+model. The CFT protocol, durable state, and a model adapter are later steps. The
+planner still prices textbook Paxos and PBFT.
 
 This file is the contract: input formats, commands, statuses, and output fields. The
 other documents:
@@ -25,7 +31,7 @@ Contents:
 
 | Section | What it covers |
 | --- | --- |
-| [Install and run](#install-and-run) | setup and the five commands |
+| [Install and run](#install-and-run) | setup and the commands |
 | [Examples](#examples) | the five planning scenarios and their expected results |
 | [Scenario conventions](#scenario-conventions) | the planning input format |
 | [Cost and latency model](#cost-and-latency-model) | what a committee costs and how long it takes |
@@ -33,9 +39,10 @@ Contents:
 | [Limits, statuses, and diagnostics](#limits-statuses-and-diagnostics) | statuses, exit codes, rejection reasons |
 | [Plan artifact structure](#plan-artifact-structure) | the output of `plan` |
 | [Simulation](#simulation) | `simulate`: input, timeline, faults, statuses, report |
+| [Networked runtime](#networked-runtime) | `keygen`, `local-deployment`, `node`, `orchestrate`: running a batch over TCP |
 | [Quotes from a node catalog](#quotes-from-a-node-catalog) | `quote` |
 | [Regions from locations](#regions-from-locations) | `regions` |
-| [Python API](#python-api) | calling the planner and simulator from code |
+| [Python API](#python-api) | calling the planner, simulator, and networked runtime from code |
 
 ## Install and run
 
@@ -53,7 +60,11 @@ conda run -n bft-mas bft-mas regions examples/feasible_capacity.json --max-width
 conda run -n bft-mas python -m pytest -q
 ```
 
-`requirements.txt` pins the runtime solver, numpy, and GeographicLib;
+"Networked runtime" below shows how to start agent nodes and run a batch on them
+(`keygen`, `local-deployment`, `node`, `orchestrate`).
+
+`requirements.txt` pins the runtime solver, numpy, GeographicLib, and `cryptography`
+(Ed25519 signatures for the networked runtime);
 `requirements-dev.txt` includes them and pins pytest. For runtime-only installation, use `-r requirements.txt -e .` instead.
 These pin direct dependencies, not every transitive dependency. No environment
 activation is required when using `conda run -n bft-mas` above. Both
@@ -204,7 +215,9 @@ Optional configuration defaults:
 Each committee has a **leader**: the Paxos proposer for CFT, the PBFT primary for
 BFT, or the single agent for direct mode. The planner picks the leader. Costs and
 latencies describe the normal case: no leader failure, view change, or
-retransmission. **The leader is assumed never to be faulty.** Let `c` be the client's region and `o` the orchestrator's.
+retransmission. **The leader is assumed never to be faulty.** (The simulator's BFT protocol
+backend does replace a faulty primary, and sends other messages than these; see
+"Simulation". This model does not price it yet.) Let `c` be the client's region and `o` the orchestrator's.
 
 **Messages counted for one task:**
 
@@ -397,16 +410,21 @@ a persistent run database or reservation system.
 
 `bft-mas simulate simulation.json [--output run.json]` plans one batch, rechecks the
 accepted plan at the decision time, and executes it in virtual time with simulated
-workers, a transport, and one central result collector per task
+workers, a transport, and one central result collector per task, or, with the
+`rank-pbft-sim-v1` backend, the BFT protocol among the members of each BFT committee
 ([DESIGN.md](DESIGN.md) §5 explains the design). Nothing is durable, and the wall clock
 never advances virtual time.
 
-**What is not simulated.** The planner prices Paxos (CFT) and PBFT (BFT) messages, but
-the simulator does not send them. Members only execute and report; the collector's
-vote count (`agreement_backend` `central-sim-v1`) stands in for agreement. The
-committee's designated leader plays no part and is assumed never to be faulty. This
-exercises placement and result policies; it is not a distributed consensus
-implementation.
+**What is not simulated.** The planner prices Paxos (CFT) and textbook PBFT (BFT)
+messages. With the default backend, `central-sim-v1`, the simulator sends neither:
+members only execute and report, the collector's vote count stands in for agreement,
+and the committee's leader plays no part. With `rank-pbft-sim-v1` (see "The BFT
+protocol backend"), BFT committees run the protocol of [DESIGN.md](DESIGN.md) §9.7
+message by message, including the replacement of a faulty primary; CFT and direct tasks
+still use the central collector, and Paxos is not simulated; the CFT protocol chosen
+to replace it ([DESIGN.md](DESIGN.md) §9.8) is not implemented. The planner does not yet
+price that protocol's messages or its ranking run, so its commits can be later than
+the plan's estimate.
 
 ### Input envelope
 
@@ -425,31 +443,34 @@ payload's canonical JSON (sorted keys, no whitespace).
 | Workload | Payload | Honest output | Policies |
 | --- | --- | --- | --- |
 | `sum-int-v1` | `{"values": [integer, ...]}`: signed 64-bit, at most 10,000, the sum must fit | `{"sum": integer}` | `exact-int-v1` |
-| `math-answer-v1` | `{"expression": "<integers with + - * / and parentheses>"}` | `{"answer": "<number>", "reasoning": "<text>"}` | `final-answer-v1`, `exact-output-v1` |
-| `code-function-v1` | `{"tests": [{"x", "expected"}, ...], "probes": [integer, ...], "solution": "<program>"}` | `{"program": "<expression in x>"}` | `test-agreement-v1`, `exact-output-v1` |
+| `math-answer-v1` | `{"expression": "<integers with + - * / and parentheses>"}` | `{"answer": "<number>", "reasoning": "<text>"}` | `exact-output-v1` |
+| `code-function-v1` | `{"tests": [{"x", "expected"}, ...], "probes": [integer, ...], "solution": "<program>"}` | `{"program": "<expression in x>"}` | `exact-output-v1` |
 
 Honest members of the math and code workloads produce the same result written
 differently, as different models would: one member answers `1/4`, another `2/8`,
-`0.25`, or `-1/-4`; programs are rewritten into equivalent forms. Programs use a small
-language: integers, `x`, `+ - * // %`, `**` with exponents 0 to 8, unary minus, and
-`abs`, `min`, `max`. Nothing is run as Python. A code task's `solution` is the
-harness's reference: simulated honest members rewrite it, and the collector never
-reads it.
+`0.25`, or `-1/-4`; programs are rewritten into equivalent forms. Which form a member
+uses is fixed by its agent ID. Programs use a small language: integers, `x`,
+`+ - * // %`, `**` with exponents 0 to 8, unary minus, and `abs`, `min`, `max`. Nothing
+is run as Python. A code task's `solution` must pass its `tests`; the solution, the
+tests, and the `probes` serve only the harness's check of a committed program.
+Simulated honest members rewrite the solution, and the collector reads none of them.
 
-A result policy validates an output and gives it an **agreement key**; members vote
-for keys, so outputs agree when their keys are equal even if their bytes differ:
+A result policy only validates an output; it does not normalize it. Members vote for
+outputs, and two outputs agree only when they are identical: the same canonical JSON
+(sorted field names, no insignificant whitespace), and so the same digest. Answers
+written `1/4` and `0.25` are different votes, and so are two equivalent programs
+written differently. A math or code task therefore commits only when enough members
+happen to write their output alike.
 
-| Policy | Output limit | Rejects | Key |
-| --- | --- | --- | --- |
-| `exact-int-v1` | 4 KiB | anything but `{"sum": integer}` | the output's digest |
-| `exact-output-v1` | 16 KiB | anything but a nonempty object | the output's digest: byte matching, the baseline |
-| `final-answer-v1` | 16 KiB | an answer that is not an integer, a finite decimal, or integer/integer (`UNPARSEABLE_ANSWER`) | the exact answer, reduced |
-| `test-agreement-v1` | 16 KiB | a program outside the language (`INVALID_PROGRAM`) or failing a test (`FAILED_TESTS`) | the program's values on every test and probe input |
+| Policy | Output limit | Accepts |
+| --- | --- | --- |
+| `exact-int-v1` | 4 KiB | only `{"sum": integer}` |
+| `exact-output-v1` | 16 KiB | any nonempty object |
 
-Every policy also rejects malformed JSON, duplicate keys, floats, and a claimed digest
-that does not match the canonical output. Under `test-agreement-v1`, a program that is
-wrong only on inputs that are neither tests nor probes shares the honest key; the
-probes decide how much the agreement means.
+Every policy also rejects malformed JSON, duplicate field names, floats, and a claimed
+digest that does not match the canonical output. The collector never reads an answer or
+runs a program: a well-formed wrong output, such as a program that fails its tests, is a
+valid vote.
 
 `simulation` fields:
 
@@ -457,7 +478,8 @@ probes decide how much the agreement means.
 | --- | --- | --- |
 | `planning_delay_ms` | 0 | Virtual time from `planning_time` to the decision time, when the plan is rechecked and dispatched |
 | `stop_grace_ms` | 0 | Workers are stopped, and their slot holds released, at the deadline plus this |
-| `agreement_backend` | `central-sim-v1` | The only value |
+| `agreement_backend` | `central-sim-v1` | `central-sim-v1`, or `rank-pbft-sim-v1` to run the BFT protocol for BFT committees |
+| `rank_pbft` | none | Required with `rank-pbft-sim-v1`, and only then: `{ranking_ms, output_wait_ms, ranking_wait_ms, view_timeout_ms}`, see "The BFT protocol backend" |
 | `execution_ms` | `[]` | `{task_id, agent_id, duration_ms}`: replaces the quoted `execution_ms` |
 | `link_latency_ms` | `[]` | `{between: [region, region], latency_ms}`: replaces a link's latency from the planning network |
 | `collector_ms` | `{}` | `{mode: ms}`: replaces `agreement_ms[mode][f]` as the collector's processing time |
@@ -523,10 +545,10 @@ orchestrator. Every message takes the latency of the link between the two region
 | CFT | `2f + 1` | `f + 1` |
 | BFT | `3f + 1` | `2f + 1` |
 
-When a value first reaches the threshold, the collector processes it for
+When an output first reaches the threshold, the collector processes it for
 `agreement_ms[mode][f]` and then commits; the task succeeds only if that is no later
 than its deadline. The collector fails the task (`NO_MATCHING_QUORUM`) as soon as the
-members without a valid vote can no longer bring any value to the threshold. At the
+members without a valid vote can no longer bring any output to the threshold. At the
 deadline an undecided task expires (`NO_QUORUM_BY_DEADLINE`, or
 `QUORUM_PROCESSING_PENDING` if a quorum was still being processed). After any
 decision the collector notifies the orchestrator, which cancels the members whose
@@ -536,22 +558,74 @@ completion notice, or at the enforced stop at the latest.
 A result counts only if its sender is a member, its claimed `sender` is that member,
 its task, version, attempt, epoch, input digest, policy, and backend all match, and
 its output passes the task's result policy. A member's first valid result is its vote
-for that result's key; a repeat with the same key has no weight, and a different key
-later is recorded as equivocation. When a key wins, the first output that voted for
-it is committed. The collector never recomputes the workload: a well-formed wrong
-value is a valid vote, which the harness reports separately.
+for that output; a repeat of the same output has no weight, and a different output
+later is recorded as equivocation. The output that reaches the threshold is committed,
+attributed to the first member that sent it. The collector never recomputes the
+workload: a well-formed wrong output is a valid vote, which the harness reports
+separately.
 
 Equal-time events run in this order: scripted controls (crash, cancel, injected
-message), setup completion, worker completion, message delivery, collector decision,
-deadline expiry, enforced stop. Without overrides, faults, or a latency model, every
-commit is no later than the candidate's `latency_ms`, because the estimate also counts
-the protocol hops that are not simulated.
+message), setup completion, worker and ranking completion, message delivery, protocol
+timers, collector decision, deadline expiry, enforced stop. With `central-sim-v1`, and
+without overrides, faults, or a latency model, every commit is no later than the
+candidate's `latency_ms`, because the estimate also counts the protocol hops that are
+not simulated.
 
 Before dispatch the whole plan is rechecked at the decision time: availability,
 heartbeat age, versions, quote expiry, free slots, and that `latency_ms` still fits.
 If any check fails, nothing is dispatched. Each task is charged its exact cost
 (`actual_total_cost`) at dispatch, whatever happens afterwards; the charge never
 exceeds the planned cost or the budget.
+
+### The BFT protocol backend
+
+With `"agreement_backend": "rank-pbft-sim-v1"`, every BFT committee (`n = 3f + 1`
+members) runs the protocol of [DESIGN.md](DESIGN.md) §9.7 among its members. The
+orchestrator still sends each member its execution request, with the committee, `f`,
+and the order of primaries (the planner's leader, then the other members by ID), and
+takes no part in the agreement.
+
+1. Each member runs the task and sends its output, signed, to every other member.
+2. It ranks the outputs it holds, its own first and included, in a second run of
+   `ranking_ms`: once it holds all `n` outputs, or `n − f` of them when `output_wait_ms`
+   after its run started has passed.
+3. It sends its signed ranking to the primary, which proposes a bundle of the rankings
+   it holds under a header it signs: once it holds all `n`, or `2f + 1` when
+   `ranking_wait_ms` after its own ranking has passed.
+4. Members check the bundle and send prepares, which carry the primary's signed header,
+   then commits; a member that holds `2f + 1` matching commits has decided.
+5. Every member computes the result from the decided bundle by the same rule and replies
+   to the client. Candidates are the outputs listed in at least `f + 1` rankings. Each
+   ranking is cut down to the candidates, and a candidate it does not list is placed
+   last. A candidate's score is the upper median of its places, the lowest score wins,
+   and ties go to the smallest SHA-256 of the bundle's digest joined with the
+   candidate's digest. Outputs from a member that signed two different outputs are left
+   out.
+6. If view `v`'s timer (`view_timeout_ms × 2^v`, started when the member sends its
+   ranking) ends first, or a member holds proof that the primary signed two bundles for
+   one view or an invalid one, the members change primary as in PBFT; a bundle that may
+   have been decided is carried into the new view.
+
+The client accepts a result once `f + 1` members have replied with it and one reply has
+carried its text; the task then succeeds, or fails with `NO_ANSWER` if no output was a
+candidate. At the deadline an undecided task expires with `NO_DECISION_BY_DEADLINE`. A
+member sends its completion notice when it decides, or when it is cancelled. Signatures
+are simulated: a member can sign only as itself. Simulated honest members rank their own
+output first, then the outputs the harness judges correct, then the others, each in a
+fixed order of its own. Messages are not resent when lost, and a member never fetches a
+bundle or an output it lacks.
+
+| `rank_pbft` field | Meaning |
+| --- | --- |
+| `ranking_ms` | Duration of every member's ranking run |
+| `output_wait_ms` | After its run starts, how long a member waits for all `n` outputs before ranking with `n − f` |
+| `ranking_wait_ms` | After its own ranking, how long the primary waits for all `n` rankings before proposing with `2f + 1` |
+| `view_timeout_ms` | View `v`'s timer is this times `2^v`; at least 1 |
+
+Protocol message types are `output`, `ranking`, `pre_prepare`, `prepare`, `commit`,
+`view_change`, `new_view` between members, and `reply` from a member to the client
+(endpoint `client:<task_id>`). For a normal decision a committee sends `3n² − 1`
+messages, counting the requests: 47 at `n = 4`.
 
 ### Fault script
 
@@ -568,16 +642,31 @@ Each entry has a unique `id` and a `kind`. `at_ms` is milliseconds after dispatc
 | `duplicate` | `message`, `copies`, optional `after_ms` | Extra copies arrive `after_ms` after the original's normal delivery time |
 | `partition` | `links`, `start_ms`, `end_ms` | Messages on these directed links are lost if sent or due in `[start_ms, end_ms)` |
 | `cancel` | `task_id`, `at_ms` | The orchestrator cancels the task |
+| `byzantine` | `task_id`, `agent_id`, and at least one of the fields below | With `rank-pbft-sim-v1`: the member lies in the scripted ways and otherwise follows the protocol |
+
+`byzantine` fields: `output_to` (members it sends its output to), or `outputs`
+(`[{"to": [members], "output": "<raw text>"}, ...]`, different outputs to different
+members); `favor` (authors whose outputs it ranks first, the rest in reverse honest
+order); as primary, `omit` (members whose rankings it leaves out), `equivocate`
+(`{"to": [members], "omit": [members]}`: those members get a second bundle without these
+members' rankings; the primary waits until it can form two different bundles), and
+`silent_primary` (it proposes nothing); `forge_prepare` (its prepares carry a header the
+primary never signed); and `skip` (protocol message types it never sends). It signs only
+as itself. Under `rank-pbft-sim-v1`, a `result` entry for a member of a BFT committee
+replaces that member's output with its first message's `output`, `silent` makes the
+member send nothing at all, and `inject` does not apply (the run lists it as unused).
 
 A result message is `{"output": "<raw text>", "claimed": {...}}`. `claimed` may
 replace any of `task_id`, `task_version`, `attempt_id`, `epoch`, `input_digest`,
 `result_policy`, `agreement_backend`, `sender`, and `output_digest`, with any JSON
-value. A `message` selector is `{"type", "task_id", "agent_id", "occurrence"}`: `type`
-is `request`, `result`, `completion`, `decision`, or `cancel`; `agent_id` is the
-worker end and is omitted for `decision`; `occurrence` limits the entry to the nth
-matching send. Copies are not affected by other entries, except partitions. Partition
-links are `{"from", "to"}` with endpoints `orchestrator`, `agent:<id>`, or
-`collector:<task_id>`; one end must be an agent.
+value. A `message` selector is `{"type", "task_id", "agent_id", "occurrence", "to"}`:
+`type` is `request`, `result`, `completion`, `decision`, `cancel`, or a protocol message
+type; `agent_id` is the worker end, the sender of a protocol message, and is omitted for
+`decision`; `occurrence` limits the entry to the nth matching send; `to`, only for
+protocol messages between members, limits it to those sent to that member. Copies are
+not affected by other entries, except partitions. Partition links are `{"from", "to"}`
+with endpoints `orchestrator`, `agent:<id>`, `collector:<task_id>`, or
+`client:<task_id>`; at least one end must be an agent, and the two ends must differ.
 
 ### Run statuses
 
@@ -602,9 +691,9 @@ When nothing is dispatched, tasks whose deadline is before the decision time bec
 | `input` | The normalized simulation input; the planning scenario is identified by its snapshot ID |
 | `planning` | The full planning result, as `plan` prints it |
 | `dispatch` | Decision time, whether the batch was dispatched, recheck reasons, selected candidate IDs |
-| `memberships` | Per task: attempt, mode, `f`, members, the planner's leader, and the threshold |
+| `memberships` | Per task: attempt, mode, `f`, members, the planner's leader, the threshold, and the backend; under `rank-pbft-sim-v1` also `reply_threshold` (`f + 1`) and `primaries` |
 | `attempts` | Per member: state, start and end, worker time, the duration used and its source (`quote`, `override`, or `latency_model`), the quote, sampled output tokens, crash time, and when and why its hold was released |
-| `tasks` | State, reason, decision and cleanup times, `committed` (`key`, and the `member`, `digest`, and `output` of the first vote for it), estimated and observed latency, agreement latency, collector `evidence`, and the `harness` assessment |
+| `tasks` | State, reason, backend, decision and cleanup times, `committed` (the agreed `output`, its `digest`, and the first `member` that sent it, or under `rank-pbft-sim-v1` its first author), estimated and observed latency, agreement latency, `evidence` (the collector's, or the client's replies plus `protocol`: each member's view, decision, proofs, and forged prepares seen, and the rule's places and scores), and the `harness` assessment |
 | `accounting` | Per task budget, planned cost, and charged cost; totals; observed worker time |
 | `metrics` | Completion rate, deadline misses, slot utilization, and message and byte counts (sent, duplicated, delivered, dropped) |
 | `journal` | Every processed event in order |
@@ -622,7 +711,9 @@ and not with record order; `run_id` also binds the plan and the simulator versio
 ### Simulation examples
 
 `examples/simulation/` wraps three planning examples with an input and a 100 ms stop
-grace. Without faults each commits no later than its estimate:
+grace. Without faults each commits no later than its estimate under the central
+collector; under the BFT protocol backend it does not, because the planner does not
+price that protocol yet:
 
 | Example | Commit | Estimate |
 | --- | --- | --- |
@@ -630,14 +721,29 @@ grace. Without faults each commits no later than its estimate:
 | `cft_f1.json` | 564 ms | 572 ms |
 | `bft_f1.json` | 614 ms | 624 ms |
 | `code_cft.json` | 564 ms | 572 ms |
+| `bft_rank_f1.json` | 724 ms | 624 ms |
 
-`code_cft.json` runs a code task under `test-agreement-v1`: the three members write
-different but equivalent programs and agree. `math_bft.json` runs a math task under
-`final-answer-v1` on a BFT committee of two fast instruct nodes and two slow reasoning
-nodes, with quotes near each node's 90th percentile and 500 replications. The four
-members write the answer four ways. Three must agree, so every commit waits for a
-reasoning node: in the summary the median commit is 46 s against an estimate of 240 s,
-and 0.8% of runs miss the 5-minute deadline.
+`bft_rank_f1.json` is `bft_f1.json` under `rank-pbft-sim-v1` (ranking 200 ms, output
+wait 600 ms, ranking wait 50 ms, view timer 200 ms). Every output has arrived at 514 ms,
+the rankings end at 714 ms, and the pre-prepare, prepares, commits, and replies take
+2 ms each: the client accepts at 724 ms, 100 ms after the plan's estimate, because the
+planner does not price the ranking run or the extra rounds. It sends 52 messages: 4
+requests, 43 protocol messages, 4 completion notices, and the client's decision notice
+to the orchestrator.
+
+`math_bft_rank.json` is `math_bft.json` under `rank-pbft-sim-v1` (ranking 20 s, output
+wait 200 s, ranking wait 5 s, view timer 30 s). The same four members write the answer
+four ways, but ranking decides among them: 494 of 500 replications succeed, every
+committed answer is correct, and 6 expire at the deadline.
+
+`code_cft.json` runs a code task: two of the three members happen to write the program
+the same way, so their two votes commit it, and the third member's equivalent program
+counts for nothing. `math_bft.json` runs a math task on a BFT committee of two fast
+instruct nodes and two slow reasoning nodes, with quotes near each node's 90th
+percentile and 500 replications. The four members write the answer four ways, so no
+output can reach the three votes needed, and the task fails in every replication: with
+`NO_MATCHING_QUORUM` in 496 runs, as soon as three different answers have arrived, and by
+the 5-minute deadline in the other 4. The run exits with 7 (`COMPLETED_WITH_FAILURES`).
 
 `priced_batch.json` is a batch of two math and two coding tasks (direct, CFT `f=1`, BFT
 `f=1`) over nine agents, one per node of `examples/catalogs/published_nodes.json`, with
@@ -645,8 +751,234 @@ quotes generated by `bft-mas quote` and budgets in microdollars (1 credit = US$0
 The planner puts both coding tasks on the cheap DeepSeek Flash API node, which fills its
 two slots, and the 60-second math task on the R1-distill 8B node, because the cheaper
 V4 Pro API node's 90th-percentile time (76 s) misses the deadline. The plan costs
-61,967 credits (about US$0.062). Over 500 sampled runs every task succeeds at least
-99.6% of the time.
+61,967 credits (about US$0.062). Over 500 sampled runs the two direct tasks succeed in
+100% (`c2`) and 99.6% (`m1`) of runs. The CFT code task and the BFT math task fail in
+every run because their members write their outputs differently: in the first run the
+code task's three members send three different programs and the math task's four
+members split two and two. The run exits with 7 (`COMPLETED_WITH_FAILURES`).
+
+## Networked runtime
+
+`bft-mas orchestrate` runs one batch for real. The orchestrator and every agent are
+separate processes that exchange signed messages over TCP: one `bft-mas node` process
+per agent serves that agent's tasks, and `orchestrate` plans the batch, sends each
+member its task, and collects the result. BFT committees run the protocol of
+[DESIGN.md](DESIGN.md) §9.7 among their members, with the same code as the simulator's
+`rank-pbft-sim-v1`; direct and CFT committees report to a central collector at the
+orchestrator, as under `central-sim-v1`. [DESIGN.md](DESIGN.md) §9.9 explains the design.
+
+**What it does not do yet** (DECISIONS DEC-93). Messages are signed but not encrypted:
+anyone on the network path can read tasks and outputs, so run it on a private network or
+a VPN. Nothing is durable: a node or orchestrator that restarts has forgotten its tasks.
+A lost message is not sent again. Nodes do not call a model: the only adapter,
+`reference`, computes the workloads as the simulator's honest members do and ranks with
+the workload's own check, which knows the right answer. The CFT protocol (§9.8) is not
+built: CFT committees use the central collector. The planner still prices textbook PBFT.
+
+### On one machine
+
+```bash
+mkdir -p artifacts
+conda run -n bft-mas bft-mas local-deployment examples/online/bft_f1.json --dir artifacts/deploy
+for a in a1 a2 a3 a4; do
+  conda run --no-capture-output -n bft-mas bft-mas node --deployment artifacts/deploy/deployment.json \
+    --agent $a --key artifacts/deploy/keys/agent-$a.key --emulate-quotes --ranking-ms 200 &
+done
+sleep 5                        # until every node has printed its LISTENING line
+conda run -n bft-mas bft-mas orchestrate examples/online/bft_f1.json \
+  --deployment artifacts/deploy/deployment.json --key artifacts/deploy/keys/orchestrator.key \
+  --output artifacts/online.json
+pkill -INT -f "bin/bft-mas node"     # stops every node on this machine; each prints a summary
+```
+
+A node that is not listening yet when `orchestrate` connects makes the run
+`DISPATCH_REJECTED` (`<agent>:UNREACHABLE`). `conda run` does not pass signals on, so
+stop a node by signalling its Python process (SIGINT or SIGTERM), as `pkill` does here,
+or with Ctrl-C when it runs in the foreground.
+
+`local-deployment` writes a new key for every party and a deployment with the
+orchestrator at `--base-port` (default 7400) and the agents, in ID order, on the ports
+after it, all at `--host` (default `127.0.0.1`). It accepts a batch, a simulation
+envelope, or a planning scenario, and never overwrites an existing deployment.
+
+### On several machines
+
+1. Each party creates its own key on its own machine and keeps it there:
+   `bft-mas keygen agent:a1 --out a1.key` (or `orchestrator`). The command prints the
+   public key; only that leaves the machine.
+2. Whoever assembles the system writes `deployment.json` with every party's host, port,
+   and public key, and copies it to every machine.
+3. Start every agent's node, then run `orchestrate`. Each node's port and the
+   orchestrator's port must be reachable from every other party.
+
+### Deployment file
+
+| Field | Contract |
+| --- | --- |
+| `deployment_schema_version` | `1` |
+| `orchestrator` | `{host, port, public_key}` |
+| `agents` | `[{agent_id, host, port, public_key}, ...]`: every agent the batch may select |
+
+`port` is 1 to 65535. `public_key` is an Ed25519 public key as 64 lowercase hex digits.
+Agent IDs, addresses (host and port), and public keys must each be distinct: a key shared
+by two parties would let one sign as the other. The order of agents does not matter.
+
+### Key files
+
+`{"key_schema_version": 1, "party", "private_key", "public_key"}`: the party
+(`orchestrator` or `agent:<agent_id>`), the 32-byte Ed25519 seed and the public key, each
+in lowercase hex. `keygen` and `local-deployment` create key files readable by their
+owner only (mode 600) and never overwrite one. `node` and `orchestrate` refuse a key file
+that other users can access, that belongs to another party, or whose public key differs
+from the deployment's.
+
+### Batch input
+
+| Field | Contract |
+| --- | --- |
+| `batch_schema_version` | `1` |
+| `planning` | A complete schema-4 planning scenario, parsed exactly as by `plan` |
+| `inputs` | As in the simulation envelope: every task's `input_ref` names a payload, and every payload is used |
+| `runtime` | `{agreement_backend, stop_grace_ms, rank_pbft}`, every field optional |
+
+| `runtime` field | Default | Meaning |
+| --- | --- | --- |
+| `agreement_backend` | `central-net-v1` | `central-net-v1`, or `rank-pbft-net-v1` to run the BFT protocol for BFT committees |
+| `stop_grace_ms` | 0 | Members are stopped, and their slot holds released, at the deadline plus this |
+| `rank_pbft` | none | Required with `rank-pbft-net-v1`, and only then: `{output_wait_ms, ranking_wait_ms, view_timeout_ms}`, with the meanings of the simulation's `rank_pbft` (`view_timeout_ms` at least 1) |
+
+Workloads and policies are those of the simulation. There is no `ranking_ms`: a ranking
+takes as long as the node takes. There are no faults, overrides, or latency model: what
+happens is what the network and the nodes do. Time zero is when `orchestrate` starts (the
+solver library is loaded first), and the scenario's `planning_time` stands for that
+moment: a deadline 10 s after `planning_time` is 10 s after the run starts. Planning and
+connecting take real time and count against deadlines, and the plan is rechecked at the
+real decision time. The examples' deadlines are therefore longer than the simulation
+examples'.
+
+### What happens in a run
+
+1. The orchestrator plans the batch with SCIP. If planning is not accepted, nothing is
+   dispatched (`NOT_DISPATCHED`).
+2. It connects to the node of every selected agent, then rechecks the plan at that
+   moment as the simulator does. A member missing from the deployment
+   (`<agent>:NOT_DEPLOYED`) or whose node cannot be reached (`<agent>:UNREACHABLE`) also
+   fails the recheck. If any check fails, nothing is dispatched or charged
+   (`DISPATCH_REJECTED`).
+3. It holds one slot per member, charges each task its exact cost, and draws a new run ID.
+   Attempt IDs derive from it, so two runs of the same batch never share an attempt.
+4. It sends every member a `request`. The member's node runs the task through its adapter.
+5. Under `central-net-v1`, and for direct and CFT tasks under either backend, the member
+   sends its `result` to the orchestrator, whose collector applies the simulation's rules
+   (sender, context, policy, first vote, equivocation) and its thresholds (1, `f + 1`,
+   `2f + 1`). A task commits as soon as one output reaches the threshold, with no
+   processing time, and fails (`NO_MATCHING_QUORUM`) as soon as none can.
+6. Under `rank-pbft-net-v1`, a BFT committee runs the protocol: outputs, rankings,
+   pre-prepare, prepares, commits, and, when needed, view changes, as under
+   `rank-pbft-sim-v1`, with the ranking made by the node's adapter. Each member that
+   decides replies to the orchestrator, which acts as the client: it accepts a result once
+   `f + 1` members have replied with it and one reply carried its text, or fails the task
+   with `NO_ANSWER`.
+7. Each member sends a `completion` notice when it has finished (central) or decided
+   (protocol). Once a task is decided, the orchestrator sends `cancel` to every member
+   whose notice has not arrived, and the member answers with its notice. At the deadline
+   an undecided task expires (`NO_QUORUM_BY_DEADLINE` under the central collector,
+   `NO_DECISION_BY_DEADLINE` under the protocol). A hold is released by the member's
+   notice, or at the deadline plus `stop_grace_ms`, when the node also stops the member.
+8. The run closes when every task is decided and every hold released. The orchestrator
+   prints its report and exits; the nodes keep running.
+
+### Messages on the wire
+
+A message is a frame: a 4-byte big-endian length, then at most 4 MiB of canonical JSON
+holding one envelope:
+
+```text
+{"v": 1, "from": party, "to": party, "boot": 16 hex digits, "seq": integer >= 1,
+ "task": task ID, "attempt": attempt ID, "type": message type, "body": {...}, "sig": 128 hex digits}
+```
+
+`sig` is the sender's Ed25519 signature of the rest of the envelope. A receiver accepts an
+envelope only if it is addressed to it, comes from a party in the deployment other than
+itself, has a valid signature from that party, and has a sequence number above every
+earlier one from the same sender and boot (`boot` is drawn when a process starts). The
+sender the receiver acts on is the one the signature proves; a sender field inside a body
+is never trusted. Refused envelopes are counted by reason: `MALFORMED`, `WRONG_RECEIVER`,
+`UNKNOWN_SENDER`, `BAD_SIGNATURE`, `REPLAYED`, `FRAME_TOO_LARGE` (which also closes the
+connection).
+
+| Type | From, to | Body |
+| --- | --- | --- |
+| `request` | orchestrator to a member | The task: `task_id`, `task_version`, `attempt_id`, `epoch`, `member`, `input_ref`, `input_digest`, `executor`, `result_policy`, `agreement_backend`, the `payload`, `quoted_execution_ms`, `issued_at_ms` (the orchestrator's clock, Unix ms), and `stop_in_ms`; for a protocol task also `committee`, `primaries` (the planner's leader, then the others by ID), `f`, and `timing` (the three `rank_pbft` limits) |
+| `cancel` | orchestrator to a member | `task_id`, `attempt_id`, `member` |
+| `result` | member to orchestrator | As in the simulation: the task's context, `sender`, `output_digest`, `output` |
+| `reply` | member to orchestrator (the client) | The member's signed reply and the output text, as under `rank-pbft-sim-v1` |
+| `completion` | member to orchestrator | `task_id`, `attempt_id`, `member`, `outcome` (`finished`, `decided`, `stopped`, or `failed`) |
+| `output`, `ranking`, `pre_prepare`, `prepare`, `commit`, `view_change`, `new_view` | member to member | As under `rank-pbft-sim-v1`; the records inside are signed with the member's Ed25519 key |
+
+Signatures inside protocol records and signatures of envelopes use the same key with
+different prefixes, so neither can stand for the other. A member checks the other
+members' records with the public keys of the deployment.
+
+### Nodes
+
+`bft-mas node --deployment D --agent ID --key K [options]` serves agent `ID` until it
+receives SIGINT or SIGTERM. It prints one line, `{"node_status": "LISTENING", "agent_id",
+"host", "port"}`, once it accepts connections, and on exit a summary with
+`node_status` `STOPPED`, its message counts (sent, received, dropped, by type), refused
+envelopes by reason, and handler errors (always empty unless there is a bug). Exit codes:
+0 after a normal stop, 2 for invalid input (`INVALID_INPUT`: the deployment, the key, the
+behavior file), 5 if it cannot listen (`ERROR`).
+
+| Option | Meaning |
+| --- | --- |
+| `--adapter` | `reference` (the only one) |
+| `--emulate-quotes` | The reference adapter waits each task's quoted `execution_ms` before answering |
+| `--ranking-ms` | The reference adapter waits this long before each ranking |
+| `--journal` | Append every journal entry here, one JSON object per line (times in µs since the node started) |
+| `--behavior` | For tests only: a JSON object with the fields of a simulation `byzantine` fault (`favor`, `omit`, `equivocate`, `silent_primary`, …), applied to every BFT task the node serves |
+
+A node accepts `request` and `cancel` only from the orchestrator, and protocol messages
+only from members of the task's committee. It refuses a request (journal
+`request_rejected`) that names another member, whose payload is invalid or does not
+match its digest, whose workload, policy, or backend it does not run, whose committee is
+not `3f + 1` known agents including itself, or that was issued more than 5 s in the
+future or has passed `issued_at_ms + stop_in_ms` by more than 5 s (which also refuses an
+old request replayed after a node restart). A repeated request for the same attempt is
+ignored. Protocol messages that arrive before the node's own request are kept, at most
+10,000 in all and 1,000 per sender, and handled when the request arrives.
+
+### Run statuses and report
+
+`orchestrate` uses the statuses and exit codes of `simulate`: `COMPLETED` (0),
+`INVALID_INPUT` (2), `NOT_DISPATCHED` (3, 4, or 5), `ERROR` (5: an I/O error, the
+orchestrator's port in use, or a run that did not close), `DISPATCH_REJECTED` (6), and
+`COMPLETED_WITH_FAILURES` (7). Times are microseconds after time zero.
+
+| JSON path | Contents |
+| --- | --- |
+| `run_status`, `reason` | Outcome |
+| `manifest` | `batch_id` (from the normalized batch), `snapshot_id`, `plan_id`, `run_id` (new every run), `started_at` (UTC), and versions (`runtime` `net-runtime-v1`, `transport` `tcp-ed25519-v1`, the backend, solver, workloads, policies, charging) |
+| `input` | The normalized batch; the planning scenario is identified by its snapshot ID |
+| `planning` | The full planning result, as `plan` prints it |
+| `dispatch` | Decision time, whether the batch was dispatched, recheck reasons, selected candidate IDs |
+| `memberships` | As in the simulation |
+| `tasks` | State, reason, backend, decision and cleanup times, `committed`, estimated and observed latency, `deadline_missed`, per member whether its completion notice arrived and when and why its hold was released, `evidence` (the collector's or the client's), and `harness` (the expected output and whether the committed one is correct; never used by the run) |
+| `accounting` | Per task budget, planned cost, and charged cost; totals |
+| `metrics` | Completion rate, deadline misses, dispatch and close times, the orchestrator's message and byte counts (sent, received, dropped, by type), and envelopes it refused |
+| `journal` | The orchestrator's events in order |
+| `diagnostics` | Wall-clock planning time, late messages, transport handler errors |
+
+### Networked examples
+
+`examples/online/` holds three batches. Each uses the planning scenario of a simulation
+example with the deadline moved to give room for real planning and connection time.
+
+| Batch | Backend | What happens |
+| --- | --- | --- |
+| `bft_f1.json` | `rank-pbft-net-v1` | The four members of `bft_f1` agree on `{"sum": 21}` over the protocol. With `--emulate-quotes --ranking-ms 200`, as separate processes on one machine, the orchestrator accepted at about 740 ms: 700 ms of waiting and about 40 ms of processing, mostly checking signatures. The simulator gives 724 ms for the same times (a 10 ms setup and 2 ms per message, no processing). The members send 43 protocol messages, as in the simulation |
+| `cft_f1.json` | `central-net-v1` | Three members send their results to the orchestrator's collector; two matching votes commit `{"sum": 40}` |
+| `math_bft.json` | `rank-pbft-net-v1` | The committee of `math_bft`: the four members write the answer four ways, and ranking decides on a correct one |
 
 ## Quotes from a node catalog
 
@@ -842,6 +1174,21 @@ document, report = apply_regions(read_json("examples/feasible_capacity.json"), r
 snapshot = parse_scenario(document)
 ```
 
+Run a batch over the network from code (the nodes must be running; see "Networked
+runtime"):
+
+```python
+from bft_mas.bootstrap import orchestrate_batch
+from bft_mas.interfaces.deployment import load_batch, load_deployment, load_key
+
+deployment = load_deployment("artifacts/deploy/deployment.json")
+key = load_key("artifacts/deploy/keys/orchestrator.key", "orchestrator", deployment)
+result = orchestrate_batch(load_batch("examples/online/bft_f1.json"), deployment, key)
+print(result.run_status, result.tasks[0]["committed"])
+```
+
+`bft_mas.network.node.Node` serves one agent inside an existing event loop.
+
 Use `load_scenario` or `parse_scenario` to validate untrusted inputs. Domain records
 are immutable internal contracts. `application.plan` accepts an injected solver; the
 domain and candidate generator have no SCIP dependency.
@@ -849,7 +1196,7 @@ domain and candidate generator have no SCIP dependency.
 ## Tests
 
 ```bash
-conda run -n bft-mas python -m pytest -q        # 788 cases, about 20 seconds
+conda run -n bft-mas python -m pytest -q        # 1,172 cases, about 40 seconds
 ```
 
 [DESIGN.md](DESIGN.md) §8 says what each test module checks and what passing does not

@@ -8,6 +8,8 @@ from typing import Any
 from bft_mas.domain import Mode, PlanningSnapshot, stable_id, to_data
 
 MESSAGE_TYPES = ("request", "result", "completion", "decision", "cancel")
+# Messages of the `rank-pbft-sim-v1` backend (DESIGN.md section 9.7): between members, and replies to the client.
+PROTOCOL_TYPES = ("output", "ranking", "pre_prepare", "prepare", "commit", "view_change", "new_view", "reply")
 CLAIMABLE = ("task_id", "task_version", "attempt_id", "epoch", "input_digest", "result_policy",
              "agreement_backend", "sender", "output_digest")
 
@@ -35,10 +37,11 @@ class RawResult:
 
 @dataclass(frozen=True)
 class Selector:
-    message: str                     # one of MESSAGE_TYPES
+    message: str                     # one of MESSAGE_TYPES or PROTOCOL_TYPES
     task_id: str
-    agent_id: str | None             # the worker end of the message; None for decision notices
+    agent_id: str | None             # the worker end (the sender of a protocol message); None for decision notices
     occurrence: int | None = None    # only the nth matching send (1-based); None: every one
+    to: str | None = None            # protocol messages between members: only those to this member
 
 
 # Fault script entries. Times are integer milliseconds after batch dispatch.
@@ -110,7 +113,35 @@ class Cancel:
     kind: str = "cancel"
 
 
-Fault = Crash | Silent | ResultOverride | Inject | MessageFault | Partition | Cancel
+@dataclass(frozen=True)
+class Byzantine:
+    """A member of a `rank-pbft-sim-v1` committee that lies in the scripted ways; in everything else
+    it follows the protocol. Signatures stay unforgeable: it signs only as itself."""
+    fault_id: str
+    task_id: str
+    agent_id: str
+    output_to: tuple[str, ...] | None = None              # send its output only to these members
+    outputs: tuple[tuple[tuple[str, ...], str], ...] = ()  # (recipients, raw output): different outputs to different members
+    favor: tuple[str, ...] = ()                            # rank these authors' outputs first, the rest in reverse honest order
+    omit: tuple[str, ...] = ()                             # as primary, leave out these members' rankings
+    equivocate_to: tuple[str, ...] = ()                    # as primary, send these members a second bundle...
+    equivocate_omit: tuple[str, ...] = ()                  # ...that leaves out these members' rankings
+    silent_primary: bool = False                           # as primary, propose nothing
+    forge_prepare: bool = False                            # send prepares under a header the primary never signed
+    skip: tuple[str, ...] = ()                             # protocol message types it never sends
+    kind: str = "byzantine"
+
+
+Fault = Crash | Silent | ResultOverride | Inject | MessageFault | Partition | Cancel | Byzantine
+
+
+@dataclass(frozen=True)
+class RankPbftSettings:
+    """Time limits of the `rank-pbft-sim-v1` backend, in milliseconds (DESIGN.md section 9.7)."""
+    ranking_ms: int          # a member's ranking run, its second model run
+    output_wait_ms: int      # after its run starts, how long a member waits for all outputs before ranking with n - f
+    ranking_wait_ms: int     # after its own ranking, how long the primary waits for all rankings before proposing with 2f + 1
+    view_timeout_ms: int     # view v's timer is this times 2^v
 
 
 # Stochastic latency (DECISIONS DEC-38).
@@ -161,6 +192,7 @@ class SimulationInput:
     collector_ms: tuple[tuple[Mode, int], ...]
     faults: tuple[Fault, ...]
     latency_model: LatencyModel | None = None
+    rank_pbft: RankPbftSettings | None = None
 
     def normalized(self) -> dict:
         """Everything but the planning scenario, which is identified by its snapshot ID."""
@@ -173,12 +205,21 @@ class SimulationInput:
                 "agreement_backend": self.agreement_backend,
                 "execution_ms": to_data(self.execution_ms), "link_latency_ms": to_data(self.link_latency_ms),
                 "collector_ms": {str(mode): ms for mode, ms in self.collector_ms},
-                "faults": to_data(self.faults),
+                "faults": [_fault_data(f) for f in self.faults],
                 # Only present when used, so that deterministic inputs keep their identities.
                 **({"latency_model": to_data(self.latency_model)} if self.latency_model else {}),
+                **({"rank_pbft": to_data(self.rank_pbft)} if self.rank_pbft else {}),
             },
         }
 
     @cached_property
     def simulation_id(self) -> str:
         return stable_id(self.normalized())
+
+
+def _fault_data(fault) -> dict:
+    """A fault as data; a selector's `to` appears only when set, so that earlier inputs keep their identities."""
+    data = to_data(fault)
+    if isinstance(fault, MessageFault) and fault.selector.to is None:
+        del data["selector"]["to"]
+    return data

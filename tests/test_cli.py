@@ -82,17 +82,35 @@ def test_cannot_overwrite_scenario(tmp_path, capsys):
 SIMULATIONS = ROOT / "examples" / "simulation"
 
 
-@pytest.mark.parametrize("name", ["direct", "cft_f1", "bft_f1", "math_bft", "code_cft", "priced_batch"])
+# Committee tasks whose members write the same result differently cannot agree (DEC-60).
+FAILING = {"math_bft": {"task-1"}, "priced_batch": {"c1", "m2"}}
+
+
+RANK = {"bft_rank_f1", "math_bft_rank"}          # rank-pbft-sim-v1 (DEC-69)
+
+
+@pytest.mark.parametrize("name", ["direct", "cft_f1", "bft_f1", "math_bft", "code_cft", "priced_batch",
+                                  "bft_rank_f1", "math_bft_rank"])
 def test_simulate_examples(name, tmp_path, capsys):
-    output = tmp_path / "run.json"
-    assert main(["simulate", str(SIMULATIONS / f"{name}.json"), "--output", str(output)]) == 0
+    output, failing = tmp_path / "run.json", FAILING.get(name, set())
+    assert main(["simulate", str(SIMULATIONS / f"{name}.json"), "--output", str(output)]) == (7 if failing else 0)
     printed = json.loads(capsys.readouterr().out)
     assert printed == json.loads(output.read_text())
-    assert printed["run_status"] == "COMPLETED" and printed["planning"]["planning_status"] == "PLANNED"
-    assert printed["tasks"][0]["agreement_backend"] == "central-sim-v1" and printed["tasks"][0]["harness"]["correct"]
-    assert (printed["replications"] is None) == (name not in ("math_bft", "priced_batch"))
+    assert printed["run_status"] == ("COMPLETED_WITH_FAILURES" if failing else "COMPLETED")
+    assert printed["planning"]["planning_status"] == "PLANNED"
+    for t in printed["tasks"]:
+        assert t["agreement_backend"] == ("rank-pbft-sim-v1" if name in RANK else "central-sim-v1")
+        if t["task_id"] in failing:
+            assert (t["state"], t["reason"], t["harness"]["correct"]) == ("FAILED", "NO_MATCHING_QUORUM", None)
+        else:
+            assert t["state"] == "SUCCEEDED" and t["harness"]["correct"]
+    assert (printed["replications"] is None) == (name not in ("math_bft", "priced_batch", "math_bft_rank"))
     if name == "math_bft":                                   # 500 seeded replications of a heterogeneous committee
-        assert printed["replications"]["count"] == 500 and printed["replications"]["tasks"][0]["correct_rate"] == 1.0
+        summary = printed["replications"]["tasks"][0]
+        assert printed["replications"]["count"] == 500 and summary["success_rate"] == 0.0
+    if name == "math_bft_rank":                              # the same committee and draws, ranking instead of matching
+        summary = printed["replications"]["tasks"][0]
+        assert (summary["success_rate"], summary["deadline_miss_rate"], summary["correct_rate"]) == (0.988, 0.012, 1.0)
 
 
 @pytest.mark.parametrize("change,code,status", [

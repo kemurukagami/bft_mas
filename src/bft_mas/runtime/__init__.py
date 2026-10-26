@@ -10,7 +10,9 @@ from bft_mas.domain import Candidate, Mode, PlanningSnapshot, stable_id
 from bft_mas.policies import eligibility_reason, remaining_microseconds
 
 SIMULATOR_VERSION = "virtual-time-sim-v1"
-AGREEMENT_BACKEND = "central-sim-v1"
+AGREEMENT_BACKEND = "central-sim-v1"          # the default backend
+RANK_PBFT_BACKEND = "rank-pbft-sim-v1"        # BFT committees run the protocol of DESIGN.md section 9.7
+BACKENDS = (AGREEMENT_BACKEND, RANK_PBFT_BACKEND)
 CHARGING_POLICY = "fixed-dispatch-v1"
 TRANSPORT_MODEL = "link-latency-v1"
 EPOCH = 1                    # one attempt per task; membership is frozen

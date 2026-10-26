@@ -1,0 +1,270 @@
+{
+  "batch_schema_version": 1,
+  "planning": {
+    "schema_version": 4,
+    "planning_time": "2026-09-28T12:00:00Z",
+    "skills": [
+      "compute"
+    ],
+    "network": {
+      "regions": [
+        {
+          "name": "east",
+          "location": {
+            "latitude": 40.0,
+            "longitude": -75.0
+          }
+        },
+        {
+          "name": "west",
+          "location": {
+            "latitude": 37.0,
+            "longitude": -122.0
+          }
+        }
+      ],
+      "orchestrator_location": {
+        "latitude": 40.01,
+        "longitude": -75.02
+      },
+      "links": [
+        {
+          "between": [
+            "east",
+            "east"
+          ],
+          "message_price": 1,
+          "latency_ms": 2
+        },
+        {
+          "between": [
+            "east",
+            "west"
+          ],
+          "message_price": 4,
+          "latency_ms": 40
+        },
+        {
+          "between": [
+            "west",
+            "west"
+          ],
+          "message_price": 1,
+          "latency_ms": 2
+        }
+      ]
+    },
+    "agents": [
+      {
+        "agent_id": "a1",
+        "version": 1,
+        "skills": [
+          "compute"
+        ],
+        "capacity_slots": 1,
+        "available_slots": 1,
+        "modes": [
+          "direct",
+          "cft",
+          "bft"
+        ],
+        "executors": [
+          "sum-int-v1"
+        ],
+        "result_policies": [
+          "exact-int-v1"
+        ],
+        "location": {
+          "latitude": 40.0,
+          "longitude": -75.0
+        },
+        "public_identity": "agent-key-1",
+        "available": true,
+        "last_heartbeat": "2026-09-28T12:00:00Z"
+      },
+      {
+        "agent_id": "a2",
+        "version": 1,
+        "skills": [
+          "compute"
+        ],
+        "capacity_slots": 1,
+        "available_slots": 1,
+        "modes": [
+          "direct",
+          "cft",
+          "bft"
+        ],
+        "executors": [
+          "sum-int-v1"
+        ],
+        "result_policies": [
+          "exact-int-v1"
+        ],
+        "location": {
+          "latitude": 40.02,
+          "longitude": -75.03
+        },
+        "public_identity": "agent-key-2",
+        "available": true,
+        "last_heartbeat": "2026-09-28T12:00:00Z"
+      },
+      {
+        "agent_id": "a3",
+        "version": 1,
+        "skills": [
+          "compute"
+        ],
+        "capacity_slots": 1,
+        "available_slots": 1,
+        "modes": [
+          "direct",
+          "cft",
+          "bft"
+        ],
+        "executors": [
+          "sum-int-v1"
+        ],
+        "result_policies": [
+          "exact-int-v1"
+        ],
+        "location": {
+          "latitude": 40.04,
+          "longitude": -75.06
+        },
+        "public_identity": "agent-key-3",
+        "available": true,
+        "last_heartbeat": "2026-09-28T12:00:00Z"
+      },
+      {
+        "agent_id": "a4",
+        "version": 1,
+        "skills": [
+          "compute"
+        ],
+        "capacity_slots": 1,
+        "available_slots": 1,
+        "modes": [
+          "direct",
+          "cft",
+          "bft"
+        ],
+        "executors": [
+          "sum-int-v1"
+        ],
+        "result_policies": [
+          "exact-int-v1"
+        ],
+        "location": {
+          "latitude": 40.0,
+          "longitude": -75.09
+        },
+        "public_identity": "agent-key-4",
+        "available": true,
+        "last_heartbeat": "2026-09-28T12:00:00Z"
+      }
+    ],
+    "tasks": [
+      {
+        "task_id": "task-1",
+        "version": 1,
+        "required_skills": [
+          "compute"
+        ],
+        "input_ref": "artifact:bft_f1-input",
+        "input_digest": "f9c1ae73fb6d8cd40162ac4459f1b01ecd5bfced4cf814756490a85dcfff0ce2",
+        "budget": 100,
+        "deadline_at": "2026-09-28T12:00:10Z",
+        "allowed_modes": [
+          "bft"
+        ],
+        "fault_tolerance": 1,
+        "executor": "sum-int-v1",
+        "result_policy": "exact-int-v1",
+        "client_location": {
+          "latitude": 40.05,
+          "longitude": -75.05
+        }
+      }
+    ],
+    "quotes": [
+      {
+        "task_id": "task-1",
+        "agent_id": "a1",
+        "version": 1,
+        "compute_cost": 10,
+        "execution_ms": 500,
+        "expires_at": "2026-09-28T12:01:00Z"
+      },
+      {
+        "task_id": "task-1",
+        "agent_id": "a2",
+        "version": 1,
+        "compute_cost": 10,
+        "execution_ms": 500,
+        "expires_at": "2026-09-28T12:01:00Z"
+      },
+      {
+        "task_id": "task-1",
+        "agent_id": "a3",
+        "version": 1,
+        "compute_cost": 10,
+        "execution_ms": 500,
+        "expires_at": "2026-09-28T12:01:00Z"
+      },
+      {
+        "task_id": "task-1",
+        "agent_id": "a4",
+        "version": 1,
+        "compute_cost": 10,
+        "execution_ms": 500,
+        "expires_at": "2026-09-28T12:01:00Z"
+      }
+    ],
+    "config": {
+      "credit_unit": "credit",
+      "setup_ms": 10,
+      "agreement_ms": {
+        "direct": {
+          "0": 0
+        },
+        "cft": {
+          "0": 20,
+          "1": 50
+        },
+        "bft": {
+          "0": 40,
+          "1": 100
+        }
+      },
+      "bound_provenance": "assumed",
+      "heartbeat_max_age_ms": 60000,
+      "generation_limit": 100000,
+      "solver_time_limit_ms": 30000,
+      "seed": 0,
+      "accept_feasible": false,
+      "search": "auto"
+    }
+  },
+  "inputs": {
+    "artifact:bft_f1-input": {
+      "values": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ]
+    }
+  },
+  "runtime": {
+    "agreement_backend": "rank-pbft-net-v1",
+    "stop_grace_ms": 100,
+    "rank_pbft": {
+      "output_wait_ms": 2000,
+      "ranking_wait_ms": 200,
+      "view_timeout_ms": 1000
+    }
+  }
+}

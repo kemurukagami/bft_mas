@@ -2,21 +2,28 @@
 
 Times are integer microseconds after the planning snapshot's `planning_time`. The orchestrator
 and each task's collector are trusted; workers and every result message they send are not.
+With the `rank-pbft-sim-v1` backend, BFT committees instead run the protocol of DESIGN.md
+section 9.7 among themselves (`rank_pbft.Member`), and the task's client accepts f+1 equal
+replies; the orchestrator only dispatches, cancels, and releases slots (DECISIONS DEC-56, DEC-69).
 """
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 import heapq
 
-from bft_mas.domain import Candidate
+from hashlib import sha256
+
+from bft_mas.domain import Candidate, Mode
 from bft_mas.policies import microseconds
 from bft_mas.runtime import (
-    EPOCH, TERMINAL, SimulationInvariantError, SlotLedger, TaskState, transition,
+    AGREEMENT_BACKEND, EPOCH, RANK_PBFT_BACKEND, TERMINAL, SimulationInvariantError, SlotLedger, TaskState, transition,
 )
 from bft_mas.simulation.collector import Collector
 from bft_mas.simulation.latency import Sampler
+from bft_mas.simulation.rank_pbft import Context, Keys, Member, ReplyCollector, primaries
 from bft_mas.simulation.records import (
-    Cancel, Crash, Inject, MessageFault, Partition, RawResult, ResultOverride, Silent, SimulationInput,
+    PROTOCOL_TYPES, Byzantine, Cancel, Crash, Inject, MessageFault, Partition, RawResult, ResultOverride, Silent,
+    SimulationInput,
 )
 from bft_mas.workloads import EXECUTORS, RESULT_POLICIES, canonical_bytes, digest
 
@@ -25,10 +32,12 @@ PRIORITY = {
     "control": 1,       # injected crash, cancel, and message controls
     "setup": 2,         # setup completion sends the execution requests
     "work_done": 3,     # worker completion
+    "rank_done": 3,     # a protocol member's ranking run ends
     "deliver": 4,       # message delivery
-    "decide": 5,        # collector decision after processing
-    "deadline": 6,      # deadline expiry
-    "stop": 7,          # enforced stop at deadline plus grace
+    "timer": 5,         # a protocol member's timer
+    "decide": 6,        # collector decision after processing
+    "deadline": 7,      # deadline expiry
+    "stop": 8,          # enforced stop at deadline plus grace
 }
 
 
@@ -38,7 +47,7 @@ class Message:
     type: str                    # request, result, completion, decision, or cancel
     task_id: str
     agent_id: str | None         # the worker end; None for decision notices
-    sender: str                  # endpoint: orchestrator, agent:<id>, or collector:<task_id>
+    sender: str                  # endpoint: orchestrator, agent:<id>, collector:<task_id>, or client:<task_id>
     receiver: str
     body: dict
     copy: bool = False
@@ -78,6 +87,13 @@ class TaskRun:
     committed: str | None = None
     completions: set = field(default_factory=set)   # members whose completion notice arrived
     cleanup_at: int | None = None
+    backend: str = AGREEMENT_BACKEND
+    members: dict | None = None                       # rank-pbft-sim-v1: member -> protocol state machine
+    ctx: Context | None = None
+
+    @property
+    def protocol(self) -> bool:
+        return self.members is not None
 
 
 class Engine:
@@ -112,6 +128,12 @@ class Engine:
         self.sends = Counter()              # (type, task, agent) -> sends so far, to label link jitter draws
         processing = {mode: dict(by_f) for mode, by_f in snapshot.config.agreement_ms}
         overrides = dict(sim.collector_ms)
+        byzantine = {(f.task_id, f.agent_id): f for f in sim.faults if isinstance(f, Byzantine)}
+        settings = sim.rank_pbft
+        self.ranking_us = settings.ranking_ms * 1000 if settings else 0
+        timing = settings and {"output_wait": settings.output_wait_ms * 1000,
+                               "ranking_wait": settings.ranking_wait_ms * 1000,
+                               "view_timeout": settings.view_timeout_ms * 1000}
 
         self.runs: dict[str, TaskRun] = {}
         self.executions: dict[tuple[str, str], Execution] = {}
@@ -119,22 +141,34 @@ class Engine:
             task = self.tasks[c.task_id]
             deadline = microseconds(task.deadline_at - snapshot.planning_time)
             boundary = deadline + sim.stop_grace_ms * 1000
-            context = {"task_id": task.task_id, "task_version": task.version, "attempt_id": attempts[c.task_id],
-                       "epoch": EPOCH, "input_digest": task.input_digest, "result_policy": task.result_policy,
-                       "agreement_backend": sim.agreement_backend}
-            collector = Collector(task.task_id, context, c.members, c.mode, c.f, RESULT_POLICIES[task.result_policy],
-                                  self.payloads[task.input_ref])
-            ms = overrides.get(c.mode, processing[c.mode][c.f])
+            protocol = sim.agreement_backend == RANK_PBFT_BACKEND and c.mode == Mode.BFT
+            backend = RANK_PBFT_BACKEND if protocol else AGREEMENT_BACKEND
+            policy = RESULT_POLICIES[task.result_policy]
             state = TaskState.SUBMITTED
             for step in (TaskState.READY, TaskState.RESERVED, TaskState.RUNNING):    # intake, holds, dispatch
                 state = transition(state, step)
-            self.runs[c.task_id] = TaskRun(c, attempts[c.task_id], deadline, boundary, collector, ms * 1000, state)
+            if protocol:
+                ctx = Context(task.task_id, attempts[c.task_id], tuple(sorted(c.members)),
+                              primaries(c.members, c.leader), c.f, policy)
+                keys = Keys(attempts[c.task_id], c.members)
+                judge = self._judge(task)
+                members = {m: Member(ctx, m, keys, timing, judge, byzantine.get((c.task_id, m))) for m in c.members}
+                self.runs[c.task_id] = TaskRun(c, attempts[c.task_id], deadline, boundary, ReplyCollector(ctx, keys), 0,
+                                               state, backend=backend, members=members, ctx=ctx)
+            else:
+                context = {"task_id": task.task_id, "task_version": task.version, "attempt_id": attempts[c.task_id],
+                           "epoch": EPOCH, "input_digest": task.input_digest, "result_policy": task.result_policy,
+                           "agreement_backend": backend}
+                collector = Collector(task.task_id, context, c.members, c.mode, c.f, policy)
+                ms = overrides.get(c.mode, processing[c.mode][c.f])
+                self.runs[c.task_id] = TaskRun(c, attempts[c.task_id], deadline, boundary, collector, ms * 1000, state)
             for member in c.members:
                 self.executions[c.task_id, member] = Execution(c.task_id, member, boundary)
         self.allocation = Counter(member for c in selected for member in c.members)
         self.running = Counter()
         self.crashed: dict[str, int] = {}
 
+        self.byzantine = byzantine
         self.silent = {(f.task_id, f.agent_id): f for f in sim.faults if isinstance(f, Silent)}
         self.overrides = {(f.task_id, f.agent_id): f for f in sim.faults if isinstance(f, ResultOverride)}
         self.message_faults = [f for f in sim.faults if isinstance(f, MessageFault)]
@@ -207,7 +241,7 @@ class Engine:
         kind, _, ident = endpoint.partition(":")
         if kind == "agent":
             return self.agents[ident].region
-        if kind == "collector":
+        if kind in ("collector", "client"):
             return self.tasks[ident].client_region
         return self.sim.planning.network.orchestrator_region
 
@@ -240,7 +274,8 @@ class Engine:
         active = []
         for fault in self.message_faults:
             s = fault.selector
-            if (s.message, s.task_id, s.agent_id) == (type_, task_id, agent_id):
+            if (s.message, s.task_id, s.agent_id) == (type_, task_id, agent_id) and (
+                    s.to is None or receiver == f"agent:{s.to}"):
                 self.matches[fault.fault_id] += 1
                 if s.occurrence is None or s.occurrence == self.matches[fault.fault_id]:
                     active.append(fault)
@@ -271,8 +306,12 @@ class Engine:
             self._drop(message, f"PARTITION:{blocked}")
             return
         self._count("delivered", message)
-        if message.receiver.startswith("agent:"):
+        if message.receiver.startswith("agent:") and message.type in PROTOCOL_TYPES:
+            self._protocol_receive(message)
+        elif message.receiver.startswith("agent:"):
             self._worker_receive(message)
+        elif message.receiver.startswith("client:"):
+            self._client_receive(message)
         elif message.receiver == "orchestrator":
             self._orchestrator_receive(message)
         else:
@@ -299,6 +338,9 @@ class Engine:
             self._decide(run, TaskState.CANCELLED, "SCRIPTED_CANCELLATION")
             self._cancel_unfinished(run)
         else:                                     # Inject: an extra result message from fault.agent_id
+            if self.runs[fault.task_id].protocol:
+                self.log("inject_not_applicable", fault.task_id, fault.agent_id, fault=fault.fault_id)
+                return
             if fault.agent_id in self.crashed:
                 self.log("inject_skipped_crashed", fault.task_id, fault.agent_id, fault=fault.fault_id)
                 return
@@ -323,7 +365,9 @@ class Engine:
             body = {"task_id": task_id, "task_version": task.version, "attempt_id": run.attempt_id,
                     "epoch": EPOCH, "member": member, "input_ref": task.input_ref, "input_digest": task.input_digest,
                     "executor": task.executor, "result_policy": task.result_policy,
-                    "agreement_backend": self.sim.agreement_backend, "stop_at_us": run.boundary}
+                    "agreement_backend": run.backend, "stop_at_us": run.boundary}
+            if run.protocol:
+                body.update(committee=list(run.ctx.members), primaries=list(run.ctx.primaries), f=run.ctx.f)
             self.send("request", task_id, member, "orchestrator", f"agent:{member}", body)
 
     def _orchestrator_receive(self, message: Message):
@@ -362,6 +406,9 @@ class Engine:
             self._cancel(ex)
 
     def _request(self, ex: Execution):
+        if ex.state == "FINISHED" and self.runs[ex.task_id].protocol:
+            self.log("duplicate_request_ignored", ex.task_id, ex.agent_id)
+            return
         if ex.state == "FINISHED":                # duplicate after finishing: resend, unchanged
             self.log("duplicate_request_resend", ex.task_id, ex.agent_id)
             self._send_stored(ex, results=True)
@@ -379,6 +426,13 @@ class Engine:
         self.running[ex.agent_id] += 1
         self.log("work_started", ex.task_id, ex.agent_id)
         self.push(self.now + self.duration[ex.task_id, ex.agent_id], "work_done", ex.task_id, ex.agent_id)
+        run = self.runs[ex.task_id]
+        if run.protocol:
+            fault = self.byzantine.get((ex.task_id, ex.agent_id))
+            if fault is not None:
+                self.applied[fault.fault_id].add(ex.task_id)
+                self.worker_faults[ex.task_id].setdefault(ex.agent_id, ("byzantine", self.now))
+            self._act(ex.task_id, ex.agent_id, run.members[ex.agent_id].on_start(self.now))
 
     def _end(self, ex: Execution, state: str):
         ex.state, ex.ended_at = state, self.now
@@ -394,6 +448,16 @@ class Engine:
             self._silence(task_id, agent_id)
             return
         override = self.overrides.get((task_id, agent_id))
+        if self.runs[task_id].protocol:
+            if override is not None:              # its first scripted message becomes its output
+                self.applied[override.fault_id].add(task_id)
+                self.worker_faults[task_id].setdefault(agent_id, ("result", self.now))
+                text = override.messages[0].output
+            else:
+                task = self.tasks[task_id]
+                text = canonical_bytes(EXECUTORS[task.executor].execute(self.payloads[task.input_ref], agent_id)).decode()
+            self._act(task_id, agent_id, self.runs[task_id].members[agent_id].on_output(self.now, text))
+            return
         if override is not None:
             self.applied[override.fault_id].add(task_id)
             self.worker_faults[task_id].setdefault(agent_id, ("result", self.now))
@@ -406,6 +470,9 @@ class Engine:
 
     def _cancel(self, ex: Execution):
         ex.cancel_received = True
+        run = self.runs[ex.task_id]
+        if run.protocol:
+            run.members[ex.agent_id].stop()
         if ex.state in ("RUNNING", "WAITING"):
             outcome = "stopped" if ex.state == "RUNNING" else "not_started"
             if ex.state == "RUNNING":
@@ -445,6 +512,8 @@ class Engine:
     def _on_stop(self, task_id, agent_id):
         ex = self.executions[task_id, agent_id]
         ex.stop_ran = True
+        if self.runs[task_id].protocol:
+            self.runs[task_id].members[agent_id].stop()
         if ex.state == "RUNNING":
             self._end(ex, "STOPPED")
             self.log("enforced_stop", task_id, agent_id)
@@ -477,8 +546,8 @@ class Engine:
         self.log("result_received", message.task_id, sender, counted_as=counted)
         status = run.collector.status()
         if status == "QUORUM" and run.collector.quorum is None:
-            value = run.collector.select_quorum(self.now)
-            self.log("quorum_reached", message.task_id, key=value)
+            chosen = run.collector.select_quorum(self.now)
+            self.log("quorum_reached", message.task_id, digest=chosen)
             self.push(self.now + run.processing_us, "decide", message.task_id)
         elif status == "IMPOSSIBLE":
             self._decide(run, TaskState.FAILED, "NO_MATCHING_QUORUM")
@@ -497,8 +566,11 @@ class Engine:
         run = self.runs[task_id]
         if run.state in TERMINAL:
             return
-        pending = run.collector.quorum is not None
-        self._decide(run, TaskState.EXPIRED, "QUORUM_PROCESSING_PENDING" if pending else "NO_QUORUM_BY_DEADLINE")
+        if run.protocol:
+            self._decide(run, TaskState.EXPIRED, "NO_DECISION_BY_DEADLINE")
+        else:
+            pending = run.collector.quorum is not None
+            self._decide(run, TaskState.EXPIRED, "QUORUM_PROCESSING_PENDING" if pending else "NO_QUORUM_BY_DEADLINE")
         self._notify(run)
 
     def _decide(self, run: TaskRun, state: TaskState, reason: str | None):
@@ -508,5 +580,83 @@ class Engine:
 
     def _notify(self, run: TaskRun):
         task_id = run.candidate.task_id
-        self.send("decision", task_id, None, f"collector:{task_id}", "orchestrator",
+        endpoint = f"client:{task_id}" if run.protocol else f"collector:{task_id}"
+        self.send("decision", task_id, None, endpoint, "orchestrator",
                   {"task_id": task_id, "attempt_id": run.attempt_id, "decision": str(run.state)})
+
+    # -- rank-pbft-sim-v1: members and the client ----------------------------------------------
+
+    def _judge(self, task):
+        """Simulated honest ranking (DEC-66, DEC-69): the member's own output first, then the outputs the
+        harness judges correct, then the rest; within each group a fixed order of the member's own."""
+        workload, payload = EXECUTORS[task.executor], self.payloads[task.input_ref]
+
+        def judge(member, own, values):
+            others = [d for d in values if d != own]
+            others.sort(key=lambda d: (not workload.correct(values[d], payload), sha256(f"{member}|{d}".encode()).hexdigest()))
+            return ([own] if own in values else []) + others
+        return judge
+
+    def _muted(self, task_id: str, agent_id: str) -> bool:
+        return agent_id in self.crashed or (task_id, agent_id) in self.silent
+
+    def _act(self, task_id: str, agent_id: str, actions: list):
+        """Carry out a protocol member's actions."""
+        endpoint = f"agent:{agent_id}"
+        for action in actions:
+            kind = action[0]
+            if kind == "send":
+                if not self._muted(task_id, agent_id):
+                    self.send(action[2], task_id, agent_id, endpoint, f"agent:{action[1]}", action[3])
+            elif kind == "reply":
+                if not self._muted(task_id, agent_id):
+                    self.send("reply", task_id, agent_id, endpoint, f"client:{task_id}", action[1])
+            elif kind == "timer":
+                self.push(action[2], "timer", task_id, agent_id, name=action[1])
+            elif kind == "rank":
+                self.push(self.now + self.ranking_us, "rank_done", task_id, agent_id)
+            elif kind == "decided":
+                ex = self.executions[task_id, agent_id]
+                if ex.completion is None and not self._muted(task_id, agent_id):
+                    ex.completion = {"task_id": task_id, "attempt_id": self.runs[task_id].attempt_id,
+                                     "member": agent_id, "outcome": "decided"}
+                    self.send("completion", task_id, agent_id, endpoint, "orchestrator", ex.completion)
+            else:
+                self.log(action[1], task_id, agent_id, **action[2])
+
+    def _protocol_receive(self, message: Message):
+        member = message.receiver.partition(":")[2]
+        if self._muted(message.task_id, member):
+            return
+        run = self.runs[message.task_id]
+        # The sender is the identity the transport authenticated, never a claimed field.
+        self._act(message.task_id, member, run.members[member].on_message(self.now, message.agent_id, message.type,
+                                                                          message.body))
+
+    def _on_timer(self, task_id, agent_id, name):
+        if not self._muted(task_id, agent_id):
+            self._act(task_id, agent_id, self.runs[task_id].members[agent_id].on_timer(self.now, name))
+
+    def _on_rank_done(self, task_id, agent_id):
+        if not self._muted(task_id, agent_id):
+            self._act(task_id, agent_id, self.runs[task_id].members[agent_id].on_ranked(self.now))
+
+    def _client_receive(self, message: Message):
+        run = self.runs[message.task_id]
+        sender = message.agent_id                 # authenticated by the transport
+        if run.state in TERMINAL:
+            self.late_messages += 1
+            self.log("late_reply", message.task_id, sender, state=str(run.state))
+            return
+        counted = run.collector.receive(self.now, sender, message.body)
+        self.log("reply_received", message.task_id, sender, counted_as=counted)
+        accepted, result = run.collector.accepted()
+        if not accepted:
+            return
+        run.collector.quorum = (result, self.now)
+        if result is None:
+            self._decide(run, TaskState.FAILED, "NO_ANSWER")
+        else:
+            run.committed = result
+            self._decide(run, TaskState.SUCCEEDED, None)
+        self._notify(run)

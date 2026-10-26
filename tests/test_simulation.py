@@ -577,7 +577,7 @@ def test_run_plan_rejects_a_plan_that_does_not_validate(envelope):
         run_plan(sim, broken)
 
 
-# -- agreement on outputs that are not byte-identical (DEC-38) -------------------------------------
+# -- outputs that differ in form do not agree (DEC-60) ---------------------------------------------
 
 def without_latency_model(data):
     data = deepcopy(data)
@@ -589,72 +589,56 @@ def math_wrong(agent, answer):
     return wrong(agent, '{"answer":"%s","reasoning":"scripted"}' % answer)
 
 
-def test_a_math_committee_agrees_on_differently_written_answers(envelope):
+def counted_as(result, agent_id):
+    return [e["detail"]["counted_as"] for e in events(result, "result_received", agent_id=agent_id)]
+
+
+def test_a_math_committee_whose_members_write_differently_cannot_agree(envelope):
     t = task(run(without_latency_model(envelope("math_bft"))))
-    assert t["state"] == "SUCCEEDED" and t["harness"]["correct"]
-    assert len(set(t["evidence"]["votes"].values())) == 1            # one key for three different outputs
-    assert t["committed"]["member"] == "a1" and t["committed"]["output"]["answer"] == "-1/-4"
+    # a1 and a2 answer at about 12 s, a3 at about 240 s, each writing the same number its own way:
+    # three different outputs, so none can reach 3, and the task fails before a4 answers.
+    assert (t["state"], t["reason"]) == ("FAILED", "NO_MATCHING_QUORUM") and t["committed"] is None
+    assert len(set(t["evidence"]["votes"].values())) == 3 and t["evidence"]["silent_members"] == ["a4"]
 
 
-def test_byte_matching_cannot_agree_on_differently_written_answers(envelope):
-    data = without_latency_model(envelope("math_bft"))
-    data["planning"]["tasks"][0]["result_policy"] = "exact-output-v1"
-    t = task(run(data))
-    # a1 and a2 answer at about 12 s, a3 at about 240 s: three different keys, so no value can reach 3.
-    assert (t["state"], t["reason"]) == ("FAILED", "NO_MATCHING_QUORUM")
-    assert len(set(t["evidence"]["votes"].values())) == 3
-
-
-@pytest.mark.parametrize("fault,outcome", [(math_wrong("a4", "1/3"), "VOTE"), (math_wrong("a2", "a quarter"), "UNPARSEABLE_ANSWER")])
-def test_one_faulty_math_member_is_outvoted(envelope, fault, outcome):
-    result = run(without_latency_model(envelope("math_bft")), [fault])
+def test_a_wrong_math_answer_is_a_vote_like_any_other(envelope):
+    result = run(without_latency_model(envelope("math_bft")), [math_wrong("a2", "a quarter")])
     t = task(result)
-    assert t["state"] == "SUCCEEDED" and t["harness"]["correct"] and t["harness"]["within_assumptions"]
-    assert outcome in [e["detail"]["counted_as"] for e in events(result, "result_received", agent_id=fault["agent_id"])]
+    assert "VOTE" in counted_as(result, "a2") and t["evidence"]["rejected"] == []
+    assert (t["state"], t["reason"]) == ("FAILED", "NO_MATCHING_QUORUM")
 
 
-def test_a_code_committee_agrees_on_equivalent_programs(envelope):
+def test_a_code_committee_agrees_when_members_write_alike(envelope):
     result = run(envelope("code_cft"))
     t = task(result)
     assert t["state"] == "SUCCEEDED" and t["harness"]["correct"] and t["decided_at_us"] == 564000
     programs = {CODE.execute(dict(parse_simulation(envelope("code_cft")).inputs)["artifact:cft_f1-code-function-v1"], a)["program"]
                 for a in ("a1", "a2", "a3")}
-    assert len(programs) > 1 and len(set(t["evidence"]["votes"].values())) == 1
+    # a2 and a3 happen to write the program the same way; a1 writes it differently.
+    assert len(programs) == 2 and sorted(t["evidence"]["vote_counts"].values()) == [1, 2]
+    assert t["committed"]["member"] == "a2" and t["committed"]["output"] == {"program": "(x*x+1)"}
 
 
-def test_a_failing_program_is_not_a_vote(envelope):
+def test_one_crash_leaves_members_that_write_differently(envelope):
+    """A crash is within CFT's assumption at f = 1, yet a1 and a3 write the program differently,
+    so neither output can reach 2 votes. The silent member could still bring one to 2, so the
+    collector waits for it until the deadline."""
+    t = task(run(envelope("code_cft"), [crash("a2")]))
+    assert (t["state"], t["reason"]) == ("EXPIRED", "NO_QUORUM_BY_DEADLINE")
+    assert t["harness"]["within_assumptions"] and len(set(t["evidence"]["votes"].values())) == 2
+
+
+def test_a_failing_program_is_a_valid_vote(envelope):
     result = run(envelope("code_cft"), [wrong("a1", '{"program":"x*x+2"}')])
     t = task(result)
-    assert t["state"] == "SUCCEEDED" and t["committed"]["member"] == "a2"
-    assert t["evidence"]["rejected"][0]["reason"] == "FAILED_TESTS"
+    assert "VOTE" in counted_as(result, "a1") and t["evidence"]["rejected"] == []
+    assert t["state"] == "SUCCEEDED" and t["committed"]["member"] == "a2" and t["harness"]["correct"]
 
 
-SUBTLE = '{"program":"x*x+1+x*(x-1)*(x-2)*(x+3)"}'                    # passes the tests, differs on the probes
-SNEAKY = '{"program":"x*x+1+x*(x-1)*(x-2)*(x+3)*(x-5)*(x-10)*(x+7)*(x-100)"}'   # agrees on tests and probes
+SUBTLE = '{"program":"x*x+1+x*(x-1)*(x-2)*(x+3)"}'                    # passes the tests, wrong elsewhere
 
 
 def test_colluding_wrong_programs_beyond_f_can_win(envelope):
     t = task(run(envelope("code_cft"), [wrong("a2", SUBTLE), wrong("a3", SUBTLE)]))
     assert t["state"] == "SUCCEEDED" and t["harness"]["correct"] is False
     assert t["harness"]["exceeds_fault_bound"]                       # two faulty members, f = 1
-
-
-def code_bft(envelope):
-    """bft_f1 (four members, f = 1) running the code task of code_cft."""
-    data, code = envelope("bft_f1"), envelope("code_cft")
-    (ref, payload), = code["inputs"].items()
-    for agent in data["planning"]["agents"]:
-        agent["executors"], agent["result_policies"] = ["code-function-v1"], ["test-agreement-v1"]
-    data["planning"]["tasks"][0].update(executor="code-function-v1", result_policy="test-agreement-v1",
-                                        input_ref=ref, input_digest=code["planning"]["tasks"][0]["input_digest"])
-    data["inputs"] = {ref: payload}
-    return data
-
-
-def test_probe_agreement_cannot_see_beyond_its_probes(envelope):
-    """One faulty member, within BFT's bound, sends a program that matches on every test and probe
-    but is wrong elsewhere. It shares the honest key and, as the first vote, becomes the committed
-    program: agreement on behavior is only as strong as the inputs it was checked on."""
-    t = task(run(code_bft(envelope), [wrong("a1", SNEAKY)]))
-    assert t["state"] == "SUCCEEDED" and t["committed"]["member"] == "a1"
-    assert t["harness"]["within_assumptions"] and t["harness"]["correct"] is False

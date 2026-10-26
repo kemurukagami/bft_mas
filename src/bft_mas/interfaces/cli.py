@@ -1,5 +1,6 @@
 """JSON CLI: validate static input, produce a complete planning artifact, simulate a batch,
-regenerate quotes from a node catalog, or derive regions from the parties' locations."""
+regenerate quotes from a node catalog, derive regions from the parties' locations, or run a batch
+over the network (keys, a deployment, agent nodes, and the orchestrator)."""
 
 import argparse
 from dataclasses import replace
@@ -95,6 +96,136 @@ def regions(args) -> int:
     return code
 
 
+def _emit(document: dict, code: int) -> int:
+    print(json.dumps(document, indent=2, sort_keys=True) + "\n", end="")
+    return code
+
+
+def keygen(args) -> int:
+    """`keygen`: a new Ed25519 key for one party, in a file only its owner can read."""
+    try:
+        from bft_mas.interfaces.deployment import write_key
+        from bft_mas.network.crypto import PrivateKey
+
+        if args.party != "orchestrator" and not (args.party.startswith("agent:") and args.party[6:].strip()):
+            raise InputError("party", "expected orchestrator or agent:<agent_id>")
+        key = PrivateKey.generate()
+        write_key(args.out, args.party, key)
+        return _emit({"keygen_status": "CREATED", "party": args.party, "public_key": key.public_hex,
+                      "path": str(args.out)}, 0)
+    except FileExistsError:
+        return _emit({"keygen_status": "INVALID_INPUT", "error": {"path": "out", "message": f"{args.out} already exists"}}, 2)
+    except InputError as exc:
+        return _emit({"keygen_status": "INVALID_INPUT", "error": {"path": exc.path, "message": exc.message}}, 2)
+    except OSError as exc:
+        return _emit({"keygen_status": "ERROR", "error": str(exc)}, 5)
+
+
+def local_deployment(args) -> int:
+    """`local-deployment`: keys and a deployment for running every party on one host."""
+    try:
+        from bft_mas.interfaces.deployment import agent_ids, local_deployment as write_deployment
+        from bft_mas.interfaces.scenario import read_json
+
+        report = write_deployment(agent_ids(read_json(args.input)), args.dir, args.host, args.base_port)
+        return _emit({"deployment_status": "CREATED", **report}, 0)
+    except InputError as exc:
+        return _emit({"deployment_status": "INVALID_INPUT", "error": {"path": exc.path, "message": exc.message}}, 2)
+    except OSError as exc:
+        return _emit({"deployment_status": "ERROR", "error": str(exc)}, 5)
+
+
+def node(args) -> int:
+    """`node`: serve one agent until interrupted. Prints a LISTENING line, then a STOPPED summary."""
+    import asyncio
+    import signal
+
+    try:
+        from bft_mas.interfaces.deployment import load_behavior, load_deployment, load_key
+        from bft_mas.network.adapters import ReferenceAdapter
+        from bft_mas.network.node import Node
+        from bft_mas.network.records import agent_party
+
+        deployment = load_deployment(args.deployment)
+        party = agent_party(args.agent)
+        if party not in deployment.parties:
+            raise InputError("agent", f"{args.agent} is not in the deployment")
+        key = load_key(args.key, party, deployment)
+        behavior = load_behavior(args.behavior, args.agent, deployment) if args.behavior else None
+        adapter = ReferenceAdapter(emulate_quotes=args.emulate_quotes, ranking_ms=args.ranking_ms)
+        journal = open(args.journal, "a") if args.journal else None
+    except InputError as exc:
+        return _emit({"node_status": "INVALID_INPUT", "error": {"path": exc.path, "message": exc.message}}, 2)
+    except OSError as exc:
+        return _emit({"node_status": "ERROR", "error": str(exc)}, 5)
+
+    def sink(entry):
+        journal.write(json.dumps(entry, sort_keys=True) + "\n")
+        journal.flush()
+
+    async def serve():
+        server = Node(args.agent, key, deployment, adapter, behavior, sink if journal else None)
+        port = await server.start()
+        endpoint = deployment.parties[party]
+        print(json.dumps({"node_status": "LISTENING", "agent_id": args.agent, "host": endpoint.host, "port": port}),
+              flush=True)
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for name in ("SIGINT", "SIGTERM"):
+            try:
+                loop.add_signal_handler(getattr(signal, name), stop.set)
+            except (NotImplementedError, AttributeError):
+                pass
+        await stop.wait()
+        await server.stop()
+        t = server.transport
+        return {"node_status": "STOPPED", "agent_id": args.agent,
+                "messages": {kind: dict(sorted(c.items())) for kind, c in t.counts.items()},
+                "rejected_envelopes": dict(sorted(t.rejected.items())), "handler_errors": list(t.errors)}
+
+    try:
+        return _emit(asyncio.run(serve()), 0)
+    except OSError as exc:
+        return _emit({"node_status": "ERROR", "error": str(exc)}, 5)
+    finally:
+        if journal:
+            journal.close()
+
+
+def orchestrate(args) -> int:
+    """`orchestrate`: plan a batch, run it on the deployment's nodes, and print the run report."""
+    try:
+        if args.output is not None and args.output.resolve() == args.batch.resolve():
+            raise InputError("paths", "batch input and JSON output paths must differ")
+        from bft_mas.interfaces.deployment import load_batch, load_deployment, load_key
+        from bft_mas.network.orchestrator import exit_code
+
+        batch = load_batch(args.batch)
+        deployment = load_deployment(args.deployment)
+        key = load_key(args.key, "orchestrator", deployment)
+        journal = open(args.journal, "a") if args.journal else None
+        try:
+            from bft_mas.bootstrap import orchestrate_batch
+
+            sink = (lambda entry: (journal.write(json.dumps(entry, sort_keys=True) + "\n"), journal.flush())) if journal else None
+            result = orchestrate_batch(batch, deployment, key, sink=sink)
+        finally:
+            if journal:
+                journal.close()
+        code = exit_code(result)
+        encoded = json.dumps(to_data(result), indent=2, sort_keys=True, allow_nan=False) + "\n"
+        if args.output:
+            args.output.write_text(encoded)
+    except InputError as exc:
+        encoded = json.dumps({"run_status": "INVALID_INPUT", "error": {"path": exc.path, "message": exc.message}}) + "\n"
+        code = 2
+    except OSError as exc:
+        encoded = json.dumps({"run_status": "ERROR", "error": str(exc)}) + "\n"
+        code = 5
+    print(encoded, end="")
+    return code
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="bft-mas", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -112,6 +243,29 @@ def main(argv=None) -> int:
     sub.add_argument("input", type=Path, help="a planning scenario or a simulation envelope")
     sub.add_argument("catalog", type=Path)
     sub.add_argument("--output", type=Path, help="save the quoted document here (otherwise it is printed)")
+    sub = commands.add_parser("keygen", help="create an Ed25519 key file for one party of a deployment")
+    sub.add_argument("party", help="orchestrator or agent:<agent_id>")
+    sub.add_argument("--out", type=Path, required=True, help="the new key file (never overwritten)")
+    sub = commands.add_parser("local-deployment", help="keys and a deployment that run every party on one host")
+    sub.add_argument("input", type=Path, help="a batch, a simulation envelope, or a planning scenario")
+    sub.add_argument("--dir", type=Path, required=True)
+    sub.add_argument("--host", default="127.0.0.1")
+    sub.add_argument("--base-port", type=positive, default=7400, help="the orchestrator's port; agents follow")
+    sub = commands.add_parser("node", help="serve one agent's tasks over the network until interrupted")
+    sub.add_argument("--deployment", type=Path, required=True)
+    sub.add_argument("--agent", required=True, help="the agent ID this node serves")
+    sub.add_argument("--key", type=Path, required=True, help="the agent's key file")
+    sub.add_argument("--adapter", choices=("reference",), default="reference")
+    sub.add_argument("--emulate-quotes", action="store_true", help="reference adapter: take each task's quoted time")
+    sub.add_argument("--ranking-ms", type=int, default=0, help="reference adapter: time of each ranking run")
+    sub.add_argument("--behavior", type=Path, help="tests only: scripted lies (byzantine fault fields)")
+    sub.add_argument("--journal", type=Path, help="append the node's journal here as JSON lines")
+    sub = commands.add_parser("orchestrate", help="plan a batch and run it on the deployment's nodes")
+    sub.add_argument("batch", type=Path)
+    sub.add_argument("--deployment", type=Path, required=True)
+    sub.add_argument("--key", type=Path, required=True, help="the orchestrator's key file")
+    sub.add_argument("--output", type=Path, help="also save the JSON result to this file")
+    sub.add_argument("--journal", type=Path, help="append the orchestrator's journal here as JSON lines")
     sub = commands.add_parser("simulate", help="plan and execute one batch in virtual time")
     sub.add_argument("simulation", type=Path)
     sub.add_argument("--output", type=Path, help="also save the JSON result to this file")
@@ -126,12 +280,10 @@ def main(argv=None) -> int:
             sub.add_argument("--accept-feasible", action="store_true", default=None)
             sub.add_argument("--export-model", type=Path, help="write SCIP model (.lp or .cip)")
     args = parser.parse_args(argv)
-    if args.command == "simulate":
-        return simulate(args)
-    if args.command == "quote":
-        return quote(args)
-    if args.command == "regions":
-        return regions(args)
+    handlers = {"simulate": simulate, "quote": quote, "regions": regions, "keygen": keygen,
+                "local-deployment": local_deployment, "node": node, "orchestrate": orchestrate}
+    if args.command in handlers:
+        return handlers[args.command](args)
     try:
         # Avoid overwriting the input or mixing a model file and a JSON artifact.
         paths = [args.scenario.resolve()]

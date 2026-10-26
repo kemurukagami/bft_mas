@@ -4,7 +4,7 @@ import pytest
 
 from bft_mas.domain import InputError
 from bft_mas.interfaces.simulation import load_simulation, parse_simulation
-from bft_mas.simulation.records import Crash, Inject, MessageFault, Partition
+from bft_mas.simulation.records import Byzantine, Crash, Inject, MessageFault, Partition, RankPbftSettings
 from bft_mas.workloads import digest
 
 
@@ -143,7 +143,7 @@ def test_fault_records(envelope):
      "simulation.faults[0].copies"),
     ({"id": "x", "kind": "partition", "links": [{"from": "orchestrator", "to": "collector:task-1"}],
       "start_ms": 0, "end_ms": 1}, "simulation.faults[0].links[0]"),
-    ({"id": "x", "kind": "partition", "links": [{"from": "agent:a1", "to": "agent:a2"}],
+    ({"id": "x", "kind": "partition", "links": [{"from": "agent:a1", "to": "agent:a1"}],
       "start_ms": 0, "end_ms": 1}, "simulation.faults[0].links[0]"),
     ({"id": "x", "kind": "partition", "links": [{"from": "agent:a1", "to": "collector:task-9"}],
       "start_ms": 0, "end_ms": 1}, "simulation.faults[0].links[0].to"),
@@ -189,3 +189,105 @@ def test_load_rejects_duplicate_keys(tmp_path, envelope):
     path.write_text(json.dumps(envelope())[:-1] + ', "inputs": {}}')
     with pytest.raises(InputError, match="duplicate JSON key"):
         load_simulation(path)
+
+
+# -- the rank-pbft-sim-v1 backend (DEC-69) -------------------------------------------------------
+
+RANK = {"ranking_ms": 1, "output_wait_ms": 2, "ranking_wait_ms": 3, "view_timeout_ms": 4}
+
+
+def rank_envelope(envelope, **settings):
+    data = envelope()
+    data["simulation"].update(agreement_backend="rank-pbft-sim-v1", rank_pbft={**RANK, **settings})
+    return data
+
+
+@pytest.mark.parametrize("name", ["bft_rank_f1", "math_bft_rank"])
+def test_rank_examples_parse(envelope, name):
+    sim = parse_simulation(envelope(name))
+    assert sim.agreement_backend == "rank-pbft-sim-v1" and sim.rank_pbft is not None
+    assert "rank_pbft" in sim.normalized()["simulation"]
+
+
+def test_rank_settings(envelope):
+    sim = parse_simulation(rank_envelope(envelope))
+    assert sim.rank_pbft == RankPbftSettings(1, 2, 3, 4)
+    plain = parse_simulation(envelope())
+    assert sim.simulation_id != plain.simulation_id and "rank_pbft" not in plain.normalized()["simulation"]
+
+
+@pytest.mark.parametrize("change,path", [
+    (lambda d: d["simulation"].update(agreement_backend="paxos-v1"), "simulation.agreement_backend"),
+    (lambda d: d["simulation"].pop("rank_pbft"), "simulation"),
+    (lambda d: d["simulation"].update(agreement_backend="central-sim-v1"), "simulation.rank_pbft"),
+    (lambda d: d["simulation"]["rank_pbft"].update(view_timeout_ms=0), "simulation.rank_pbft.view_timeout_ms"),
+    (lambda d: d["simulation"]["rank_pbft"].update(ranking_ms=-1), "simulation.rank_pbft.ranking_ms"),
+    (lambda d: d["simulation"]["rank_pbft"].pop("output_wait_ms"), "simulation.rank_pbft"),
+    (lambda d: d["simulation"]["rank_pbft"].update(extra=1), "simulation.rank_pbft"),
+])
+def test_rank_setting_errors(envelope, change, path):
+    data = rank_envelope(envelope)
+    change(data)
+    assert error_path(data) == path
+
+
+def test_byzantine_and_protocol_message_faults(envelope):
+    data = rank_envelope(envelope)
+    data["simulation"]["faults"] = [
+        {"id": "b", "kind": "byzantine", "task_id": "task-1", "agent_id": "a1", "silent_primary": True,
+         "favor": ["a2"], "omit": ["a3"], "equivocate": {"to": ["a2"], "omit": ["a4"]}, "forge_prepare": True,
+         "skip": ["reply", "commit", "commit"]},
+        {"id": "c", "kind": "byzantine", "task_id": "task-1", "agent_id": "a2",
+         "outputs": [{"to": ["a1"], "output": "{}"}, {"to": ["a3", "a4"], "output": "x"}]},
+        {"id": "d", "kind": "drop", "message": {"type": "prepare", "task_id": "task-1", "agent_id": "a1", "to": "a2"}},
+        {"id": "e", "kind": "partition", "links": [{"from": "agent:a1", "to": "agent:a2"},
+                                                   {"from": "agent:a3", "to": "client:task-1"}],
+         "start_ms": 0, "end_ms": 1},
+    ]
+    b, c, d, e = parse_simulation(data).faults
+    assert isinstance(b, Byzantine) and b.silent_primary and b.forge_prepare and b.output_to is None
+    assert (b.favor, b.omit, b.equivocate_to, b.equivocate_omit, b.skip) == (
+        ("a2",), ("a3",), ("a2",), ("a4",), ("commit", "reply"))
+    assert c.outputs == ((("a1",), "{}"), (("a3", "a4"), "x"))
+    assert d.selector.to == "a2" and e.links == (("agent:a1", "agent:a2"), ("agent:a3", "client:task-1"))
+    simulation = parse_simulation(data).normalized()["simulation"]
+    assert simulation["faults"][2]["selector"]["to"] == "a2"
+
+
+def test_a_selector_without_a_receiver_keeps_its_earlier_identity(envelope):
+    data = envelope()
+    data["simulation"]["faults"] = [{"id": "x", "kind": "drop", "message": {"type": "result", "task_id": "task-1",
+                                                                           "agent_id": "a1"}}]
+    selector = parse_simulation(data).normalized()["simulation"]["faults"][0]["selector"]
+    assert selector == {"message": "result", "task_id": "task-1", "agent_id": "a1", "occurrence": None}
+
+
+@pytest.mark.parametrize("fault,path", [
+    ({"id": "x", "kind": "byzantine", "task_id": "task-1", "agent_id": "a1"}, "simulation.faults[0]"),
+    ({"id": "x", "kind": "byzantine", "task_id": "task-1", "agent_id": "a1", "skip": ["vote"]},
+     "simulation.faults[0].skip"),
+    ({"id": "x", "kind": "byzantine", "task_id": "task-1", "agent_id": "a1", "favor": ["a9"]},
+     "simulation.faults[0].favor[0]"),
+    ({"id": "x", "kind": "byzantine", "task_id": "task-1", "agent_id": "a1", "favor": ["a2", "a2"]},
+     "simulation.faults[0].favor"),
+    ({"id": "x", "kind": "byzantine", "task_id": "task-1", "agent_id": "a1", "silent_primary": 1},
+     "simulation.faults[0].silent_primary"),
+    ({"id": "x", "kind": "byzantine", "task_id": "task-1", "agent_id": "a1", "output_to": ["a2"],
+      "outputs": [{"to": ["a2"], "output": "{}"}]}, "simulation.faults[0].outputs"),
+    ({"id": "x", "kind": "byzantine", "task_id": "task-1", "agent_id": "a1", "outputs": [{"to": [], "output": "{}"}]},
+     "simulation.faults[0].outputs[0].to"),
+    ({"id": "x", "kind": "byzantine", "task_id": "task-1", "agent_id": "a1", "equivocate": {"to": ["a2"]}},
+     "simulation.faults[0].equivocate"),
+    ({"id": "x", "kind": "drop", "message": {"type": "reply", "task_id": "task-1", "agent_id": "a1", "to": "a2"}},
+     "simulation.faults[0].message.to"),
+    ({"id": "x", "kind": "drop", "message": {"type": "result", "task_id": "task-1", "agent_id": "a1", "to": "a2"}},
+     "simulation.faults[0].message.to"),
+    ({"id": "x", "kind": "drop", "message": {"type": "commit", "task_id": "task-1", "agent_id": "a1", "to": "a9"}},
+     "simulation.faults[0].message.to"),
+    ({"id": "x", "kind": "partition", "links": [{"from": "client:task-1", "to": "orchestrator"}],
+      "start_ms": 0, "end_ms": 1}, "simulation.faults[0].links[0]"),
+])
+def test_rank_fault_errors(envelope, fault, path):
+    data = rank_envelope(envelope)
+    data["simulation"]["faults"] = [fault]
+    assert error_path(data) == path

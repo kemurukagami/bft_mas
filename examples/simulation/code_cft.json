@@ -72,8 +72,7 @@
           "code-function-v1"
         ],
         "result_policies": [
-          "exact-output-v1",
-          "test-agreement-v1"
+          "exact-output-v1"
         ],
         "location": {
           "latitude": 40.0,
@@ -100,8 +99,7 @@
           "code-function-v1"
         ],
         "result_policies": [
-          "exact-output-v1",
-          "test-agreement-v1"
+          "exact-output-v1"
         ],
         "location": {
           "latitude": 40.02,
@@ -128,8 +126,7 @@
           "code-function-v1"
         ],
         "result_policies": [
-          "exact-output-v1",
-          "test-agreement-v1"
+          "exact-output-v1"
         ],
         "location": {
           "latitude": 40.04,
@@ -156,7 +153,7 @@
         ],
         "fault_tolerance": 1,
         "executor": "code-function-v1",
-        "result_policy": "test-agreement-v1",
+        "result_policy": "exact-output-v1",
         "client_location": {
           "latitude": 40.05,
           "longitude": -75.05
