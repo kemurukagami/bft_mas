@@ -16,11 +16,13 @@ from bft_mas.interfaces.scenario import array, integer, parse_scenario, read_jso
 from bft_mas.interfaces.simulation import byzantine_behavior, check_inputs, parse_simulation
 from bft_mas.network.crypto import PrivateKey, is_hex, public_key
 from bft_mas.network.records import (
-    BACKENDS, CENTRAL_BACKEND, ORCHESTRATOR, RANK_PBFT_BACKEND, Batch, Deployment, Endpoint, RankPbftTiming,
+    BACKENDS, CENTRAL_BACKEND, ORCHESTRATOR, PROTOCOLS_BACKEND, RANK_PBFT_BACKEND, Batch, Deployment, Endpoint,
+    ProposeAmendRateTiming, RankPbftTiming,
     agent_party,
 )
 
 RANK_PBFT_FIELDS = ("output_wait_ms", "ranking_wait_ms", "view_timeout_ms")
+PROPOSE_AMEND_RATE_FIELDS = ("leader_wait_ms", "ballot_wait_ms", "ranking_wait_ms", "store_wait_ms")
 SAFE_NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
 
@@ -117,23 +119,36 @@ def parse_batch(data) -> Batch:
     except InputError as exc:
         raise InputError("planning" if exc.path == "$" else f"planning.{exc.path}", exc.message) from exc
     inputs = check_inputs(data, snapshot, "the networked runtime")
-    runtime = record(data["runtime"], "runtime", (), ("agreement_backend", "stop_grace_ms", "rank_pbft"))
+    runtime = record(data["runtime"], "runtime", (), ("agreement_backend", "stop_grace_ms", "rank_pbft",
+                                                      "propose_amend_rate"))
     backend = string(runtime.get("agreement_backend", CENTRAL_BACKEND), "runtime.agreement_backend")
     if backend not in BACKENDS:
         raise InputError("runtime.agreement_backend", f"expected one of {', '.join(BACKENDS)}")
     timing = None
-    if backend == RANK_PBFT_BACKEND:
+    if backend in (RANK_PBFT_BACKEND, PROTOCOLS_BACKEND):
         if "rank_pbft" not in runtime:
-            raise InputError("runtime", f"missing fields: rank_pbft (required by {RANK_PBFT_BACKEND})")
+            raise InputError("runtime", f"missing fields: rank_pbft (required by {backend})")
         raw = record(runtime["rank_pbft"], "runtime.rank_pbft", RANK_PBFT_FIELDS)
         values = {name: integer(raw[name], f"runtime.rank_pbft.{name}") for name in RANK_PBFT_FIELDS}
         if values["view_timeout_ms"] < 1:
             raise InputError("runtime.rank_pbft.view_timeout_ms", "expected integer >= 1")
         timing = RankPbftTiming(**values)
     elif "rank_pbft" in runtime:
-        raise InputError("runtime.rank_pbft", f"only used with agreement_backend {RANK_PBFT_BACKEND}")
+        raise InputError("runtime.rank_pbft", f"only used with agreement_backend {RANK_PBFT_BACKEND} or {PROTOCOLS_BACKEND}")
+    cft_timing = None
+    if backend == PROTOCOLS_BACKEND:
+        if "propose_amend_rate" not in runtime:
+            raise InputError("runtime", f"missing fields: propose_amend_rate (required by {PROTOCOLS_BACKEND})")
+        raw = record(runtime["propose_amend_rate"], "runtime.propose_amend_rate", PROPOSE_AMEND_RATE_FIELDS)
+        values = {name: integer(raw[name], f"runtime.propose_amend_rate.{name}") for name in PROPOSE_AMEND_RATE_FIELDS}
+        for name, value in values.items():
+            if value < 1:
+                raise InputError(f"runtime.propose_amend_rate.{name}", "expected integer >= 1")
+        cft_timing = ProposeAmendRateTiming(**values)
+    elif "propose_amend_rate" in runtime:
+        raise InputError("runtime.propose_amend_rate", f"only used with agreement_backend {PROTOCOLS_BACKEND}")
     return Batch(1, snapshot, tuple(sorted(inputs.items())), backend,
-                 integer(runtime.get("stop_grace_ms", 0), "runtime.stop_grace_ms"), timing)
+                 integer(runtime.get("stop_grace_ms", 0), "runtime.stop_grace_ms"), timing, cft_timing)
 
 
 def load_batch(path: str | Path) -> Batch:

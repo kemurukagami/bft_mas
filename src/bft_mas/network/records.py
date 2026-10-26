@@ -8,7 +8,8 @@ from bft_mas.domain import PlanningSnapshot, stable_id, to_data
 
 CENTRAL_BACKEND = "central-net-v1"        # members report to the orchestrator's collector (as central-sim-v1)
 RANK_PBFT_BACKEND = "rank-pbft-net-v1"    # BFT committees run DESIGN.md section 9.7 (as rank-pbft-sim-v1)
-BACKENDS = (CENTRAL_BACKEND, RANK_PBFT_BACKEND)
+PROTOCOLS_BACKEND = "protocols-net-v1"    # BFT committees run 9.7, CFT committees 9.8 (as protocols-sim-v1)
+BACKENDS = (CENTRAL_BACKEND, RANK_PBFT_BACKEND, PROTOCOLS_BACKEND)
 ORCHESTRATOR = "orchestrator"             # the orchestrator's party name; an agent's is agent:<agent_id>
 
 
@@ -50,6 +51,16 @@ class RankPbftTiming:
 
 
 @dataclass(frozen=True)
+class ProposeAmendRateTiming:
+    """Time limits of the CFT protocol on a node, in milliseconds (DESIGN.md section 9.8). A check and a ranking
+    take as long as the model takes, so there are no durations."""
+    leader_wait_ms: int
+    ballot_wait_ms: int
+    ranking_wait_ms: int
+    store_wait_ms: int
+
+
+@dataclass(frozen=True)
 class Batch:
     """One batch to plan and run over the network."""
     batch_schema_version: int
@@ -58,6 +69,7 @@ class Batch:
     agreement_backend: str
     stop_grace_ms: int
     rank_pbft: RankPbftTiming | None
+    propose_amend_rate: ProposeAmendRateTiming | None = None
 
     def normalized(self) -> dict:
         return {
@@ -65,7 +77,8 @@ class Batch:
             "planning_snapshot_id": self.planning.snapshot_id,
             "inputs": {ref: payload for ref, payload in self.inputs},
             "runtime": {"agreement_backend": self.agreement_backend, "stop_grace_ms": self.stop_grace_ms,
-                        **({"rank_pbft": to_data(self.rank_pbft)} if self.rank_pbft else {})},
+                        **({"rank_pbft": to_data(self.rank_pbft)} if self.rank_pbft else {}),
+                        **({"propose_amend_rate": to_data(self.propose_amend_rate)} if self.propose_amend_rate else {})},
         }
 
     @cached_property

@@ -29,13 +29,16 @@ from bft_mas import __version__
 from bft_mas.application import PlanningResult, Solver, plan as plan_batch
 from bft_mas.domain import Candidate, Mode, stable_id, to_data
 from bft_mas.network.crypto import PrivateKey, PublicKeys
-from bft_mas.network.records import CENTRAL_BACKEND, ORCHESTRATOR, RANK_PBFT_BACKEND, Batch, Deployment, agent_party
+from bft_mas.network.records import (
+    CENTRAL_BACKEND, ORCHESTRATOR, PROTOCOLS_BACKEND, RANK_PBFT_BACKEND, Batch, Deployment, agent_party,
+)
 from bft_mas.network.transport import Transport
 from bft_mas.policies import microseconds
 from bft_mas.runtime import (
     CHARGING_POLICY, EPOCH, TERMINAL, SlotLedger, TaskState, attempt_id, charge, plan_id, recheck, threshold, transition,
 )
 from bft_mas.simulation.collector import Collector
+from bft_mas.simulation import propose_amend_rate as par
 from bft_mas.simulation.rank_pbft import Context, ReplyCollector, primaries
 from bft_mas.workloads import EXECUTORS, RESULT_POLICIES, digest
 
@@ -75,14 +78,15 @@ class _Task:
     deadline: int                     # µs after time zero
     boundary: int                     # deadline plus the stop grace
     backend: str
-    collector: Collector | ReplyCollector
-    ctx: Context | None
+    collector: Collector | ReplyCollector | par.AnswerCollector
+    ctx: Context | par.Context | None
     state: TaskState
     reason: str | None = None
     decided_at: int | None = None
     committed: str | None = None
     completions: set = field(default_factory=set)
     cleanup_at: int | None = None
+    kind: str = "central"            # central, bft (rank, then agree), or cft (propose, amend, rate)
 
     @property
     def protocol(self) -> bool:
@@ -214,11 +218,17 @@ class Orchestrator:
             for step in (TaskState.READY, TaskState.RESERVED, TaskState.RUNNING):
                 state = transition(state, step)
             policy = RESULT_POLICIES[task.result_policy]
-            protocol = self.batch.agreement_backend == RANK_PBFT_BACKEND and c.mode == Mode.BFT
-            if protocol:
+            backend = self.batch.agreement_backend
+            bft = backend in (RANK_PBFT_BACKEND, PROTOCOLS_BACKEND) and c.mode == Mode.BFT
+            cft = backend == PROTOCOLS_BACKEND and c.mode == Mode.CFT
+            if cft:
+                ctx = par.Context(c.task_id, attempt, tuple(sorted(c.members)), par.leaders(c.members, c.leader), c.f,
+                                  policy)
+                entry = _Task(c, attempt, deadline, boundary, backend, par.AnswerCollector(ctx), ctx, state, kind="cft")
+            elif bft:
                 ctx = Context(c.task_id, attempt, tuple(sorted(c.members)), primaries(c.members, c.leader), c.f, policy)
                 collector = ReplyCollector(ctx, PublicKeys({m: self.deployment.agent_key(m) for m in c.members}))
-                entry = _Task(c, attempt, deadline, boundary, RANK_PBFT_BACKEND, collector, ctx, state)
+                entry = _Task(c, attempt, deadline, boundary, backend, collector, ctx, state, kind="bft")
             else:
                 context = {"task_id": c.task_id, "task_version": task.version, "attempt_id": attempt, "epoch": EPOCH,
                            "input_digest": task.input_digest, "result_policy": task.result_policy,
@@ -236,7 +246,12 @@ class Orchestrator:
                         "agreement_backend": entry.backend, "payload": payloads[task.input_ref],
                         "quoted_execution_ms": quotes[c.task_id, member],
                         "issued_at_ms": int(time.time() * 1000), "stop_in_ms": max(0, boundary - now) // 1000}
-                if protocol:
+                if cft:
+                    t = self.batch.propose_amend_rate
+                    body.update(committee=list(entry.ctx.members), leaders=list(entry.ctx.leaders), f=c.f,
+                                timing={"leader_wait_ms": t.leader_wait_ms, "ballot_wait_ms": t.ballot_wait_ms,
+                                        "ranking_wait_ms": t.ranking_wait_ms, "store_wait_ms": t.store_wait_ms})
+                elif bft:
                     timing = self.batch.rank_pbft
                     body.update(committee=list(entry.ctx.members), primaries=list(entry.ctx.primaries), f=c.f,
                                 timing={"output_wait_ms": timing.output_wait_ms, "ranking_wait_ms": timing.ranking_wait_ms,
@@ -352,8 +367,10 @@ class Orchestrator:
             membership = {"task_id": task_id, "attempt_id": run.attempt_id, "epoch": EPOCH, "mode": str(c.mode),
                           "f": c.f, "members": list(c.members), "leader": c.leader, "threshold": threshold(c.mode, c.f),
                           "agreement_backend": run.backend}
-            if run.protocol:
+            if run.kind == "bft":
                 membership.update(reply_threshold=run.ctx.f + 1, primaries=list(run.ctx.primaries))
+            elif run.kind == "cft":
+                membership.update(reply_threshold=1, leaders=list(run.ctx.leaders))
             memberships.append(membership)
             task = tasks_by_id[task_id]
             workload, payload = EXECUTORS[task.executor], payloads[task.input_ref]

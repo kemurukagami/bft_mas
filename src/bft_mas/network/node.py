@@ -22,8 +22,11 @@ import time
 from bft_mas.domain import InputError
 from bft_mas.network.adapters import Job
 from bft_mas.network.crypto import Ed25519Signer, PrivateKey, PublicKeys
-from bft_mas.network.records import BACKENDS, ORCHESTRATOR, RANK_PBFT_BACKEND, Deployment, agent_party
+from bft_mas.network.records import (
+    BACKENDS, CENTRAL_BACKEND, ORCHESTRATOR, PROTOCOLS_BACKEND, RANK_PBFT_BACKEND, Deployment, agent_party,
+)
 from bft_mas.network.transport import Transport
+from bft_mas.simulation import propose_amend_rate as par
 from bft_mas.simulation.rank_pbft import Context, Member
 from bft_mas.simulation.records import PROTOCOL_TYPES
 from bft_mas.workloads import EXECUTORS, RESULT_POLICIES, digest
@@ -32,8 +35,10 @@ MEMBER_TYPES = frozenset(t for t in PROTOCOL_TYPES if t != "reply")
 REQUEST_FIELDS = frozenset({"task_id", "task_version", "attempt_id", "epoch", "member", "input_ref", "input_digest",
                             "executor", "result_policy", "agreement_backend", "payload", "quoted_execution_ms",
                             "issued_at_ms", "stop_in_ms"})
-PROTOCOL_FIELDS = frozenset({"committee", "primaries", "f", "timing"})
+PROTOCOL_FIELDS = frozenset({"committee", "primaries", "f", "timing"})       # rank, then agree
+CFT_FIELDS = frozenset({"committee", "leaders", "f", "timing"})             # propose, amend, rate
 TIMING_FIELDS = ("output_wait_ms", "ranking_wait_ms", "view_timeout_ms")
+CFT_TIMING_FIELDS = ("leader_wait_ms", "ballot_wait_ms", "ranking_wait_ms", "store_wait_ms")
 CONTEXT = ("task_id", "task_version", "attempt_id", "epoch", "input_digest", "result_policy", "agreement_backend")
 MAX_CLOCK_SKEW_MS = 5_000          # how far the orchestrator's clock may be from the node's
 MAX_PENDING = 10_000               # protocol messages held for attempts whose request has not arrived
@@ -52,7 +57,8 @@ class _Attempt:
     request: dict
     job: Job
     state: str = "RUNNING"                  # RUNNING, FINISHED, or STOPPED
-    member: Member | None = None
+    member: Member | par.Member | None = None
+    kind: str = "central"                   # central, bft, or cft
     completion: dict | None = None
     handles: list = field(default_factory=list)
     tasks: list = field(default_factory=list)
@@ -133,8 +139,9 @@ class Node:
         """Why a request cannot be served, or None. The orchestrator is trusted (DEC-52), so these
         checks guard against version mismatches and mistakes, not against lies."""
         body = envelope["body"]
-        protocol = PROTOCOL_FIELDS <= set(body)
-        if set(body) != (REQUEST_FIELDS | PROTOCOL_FIELDS if protocol else REQUEST_FIELDS):
+        kind = "bft" if "primaries" in body else "cft" if "leaders" in body else "central"
+        extra = {"bft": PROTOCOL_FIELDS, "cft": CFT_FIELDS, "central": frozenset()}[kind]
+        if set(body) != REQUEST_FIELDS | extra:
             return "MALFORMED"
         if body["member"] != self.agent_id:
             return "WRONG_MEMBER"
@@ -149,7 +156,9 @@ class Node:
         executor = EXECUTORS.get(body["executor"])
         if executor is None or body["result_policy"] not in executor.policies or body["result_policy"] not in RESULT_POLICIES:
             return "UNSUPPORTED_WORKLOAD"
-        if body["agreement_backend"] not in BACKENDS or protocol != (body["agreement_backend"] == RANK_PBFT_BACKEND):
+        allowed = {"bft": (RANK_PBFT_BACKEND, PROTOCOLS_BACKEND), "cft": (PROTOCOLS_BACKEND,),
+                   "central": (CENTRAL_BACKEND,)}[kind]
+        if body["agreement_backend"] not in BACKENDS or body["agreement_backend"] not in allowed:
             return "UNSUPPORTED_BACKEND"
         try:
             payload = executor.check_input(body["payload"], "payload")
@@ -162,20 +171,22 @@ class Node:
             return "ISSUED_IN_THE_FUTURE"
         if wall_ms > body["issued_at_ms"] + body["stop_in_ms"] + MAX_CLOCK_SKEW_MS:
             return "EXPIRED"              # also refuses an old request replayed after a node restart
-        if protocol:
-            committee, order, f, timing = body["committee"], body["primaries"], body["f"], body["timing"]
+        if kind != "central":
+            order_field, size, fields = (("primaries", lambda f: 3 * f + 1, TIMING_FIELDS) if kind == "bft"
+                                         else ("leaders", lambda f: 2 * f + 1, CFT_TIMING_FIELDS))
+            committee, order, f, timing = body["committee"], body[order_field], body["f"], body["timing"]
             if (not isinstance(committee, list) or not all(isinstance(m, str) for m in committee)
                     or len(set(committee)) != len(committee) or self.agent_id not in committee):
                 return "BAD_COMMITTEE"
             if any(self.deployment.agent_key(m) is None for m in committee):
                 return "UNKNOWN_MEMBER"
-            if not _int(f) or len(committee) != 3 * f + 1:
+            if not _int(f) or len(committee) != size(f):
                 return "BAD_COMMITTEE"
             if (not isinstance(order, list) or not all(isinstance(m, str) for m in order)
                     or sorted(order) != sorted(committee)):
                 return "BAD_COMMITTEE"
-            if (not isinstance(timing, dict) or set(timing) != set(TIMING_FIELDS)
-                    or not all(_int(timing[k]) for k in TIMING_FIELDS) or timing["view_timeout_ms"] < 1):
+            if (not isinstance(timing, dict) or set(timing) != set(fields) or not all(_int(timing[k]) for k in fields)
+                    or (timing.get("view_timeout_ms") == 0 if kind == "bft" else min(timing.values()) < 1)):
                 return "MALFORMED"
         return None
 
@@ -195,7 +206,18 @@ class Node:
         loop = asyncio.get_running_loop()
         attempt.handles.append(loop.call_later(body["stop_in_ms"] / 1000, self._finish, attempt_id, "ENFORCED_STOP"))
         self.log("request_received", body["task_id"], attempt_id, backend=body["agreement_backend"])
-        if body["agreement_backend"] == RANK_PBFT_BACKEND:
+        if "leaders" in body:                   # propose, amend, rate: the run waits for the member to ask
+            attempt.kind = "cft"
+            ctx = par.Context(body["task_id"], attempt_id, tuple(sorted(body["committee"])), tuple(body["leaders"]),
+                              body["f"], RESULT_POLICIES[body["result_policy"]])
+            timing = {name[:-3]: body["timing"][name] * 1000 for name in CFT_TIMING_FIELDS}
+            attempt.member = par.Member(ctx, self.agent_id, timing)
+            self._act(attempt, attempt.member.on_start(self.now()))
+            for _, sender, held in self._release_pending(attempt_id):
+                self._on_protocol(sender, held)
+            return
+        if "primaries" in body:
+            attempt.kind = "bft"
             committee = tuple(sorted(body["committee"]))
             ctx = Context(body["task_id"], attempt_id, committee, tuple(body["primaries"]), body["f"],
                           RESULT_POLICIES[body["result_policy"]])
@@ -292,6 +314,10 @@ class Node:
             return
         if not self._active(attempt) or attempt.state != "RUNNING":
             return
+        if attempt.kind == "cft":               # the member goes on: checks, rankings, the store
+            self.log("work_finished", attempt.task_id, attempt.attempt_id)
+            self._act(attempt, attempt.member.on_output(self.now(), text))
+            return
         attempt.state = "FINISHED"
         self.log("work_finished", attempt.task_id, attempt.attempt_id)
         if attempt.member is not None:
@@ -316,6 +342,30 @@ class Node:
         if self._active(attempt):
             self._act(attempt, member.on_ranked(self.now(), list(order)))
 
+    async def _rank_versions(self, attempt: _Attempt, values: dict, own):
+        """propose, amend, rate: rank the versions of an amendment round."""
+        try:
+            order = await self.adapter.rank(attempt.job, own, dict(values))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:              # a member that cannot rank sends nothing; the leader's limit ends
+            self.log("ranking_failed", attempt.task_id, attempt.attempt_id, error=repr(exc))
+            return
+        if self._active(attempt):
+            self._act(attempt, attempt.member.on_ranked(self.now(), list(order)))
+
+    async def _check(self, attempt: _Attempt, value):
+        """propose, amend, rate: a follower's check of the leader's output."""
+        try:
+            approve, version = await self.adapter.check(attempt.job, value)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:              # a member that cannot check casts no verdict
+            self.log("check_failed", attempt.task_id, attempt.attempt_id, error=repr(exc))
+            return
+        if self._active(attempt):
+            self._act(attempt, attempt.member.on_checked(self.now(), bool(approve), version))
+
     def _completion(self, attempt: _Attempt, outcome: str) -> dict:
         return {"task_id": attempt.task_id, "attempt_id": attempt.attempt_id, "member": self.agent_id, "outcome": outcome}
 
@@ -334,9 +384,17 @@ class Node:
             elif kind == "timer":
                 delay = max(0, action[2] - self.now()) / 1_000_000
                 attempt.handles.append(loop.call_later(delay, self._on_timer, attempt, action[1]))
-            elif kind == "rank":
+            elif kind == "rank" and len(action) == 1:
                 attempt.tasks.append(loop.create_task(self._rank(attempt)))
+            elif kind == "rank":                    # propose, amend, rate: the versions to rank, and its own
+                attempt.tasks.append(loop.create_task(self._rank_versions(attempt, action[1], action[2])))
+            elif kind == "run":
+                attempt.tasks.append(loop.create_task(self._execute(attempt)))
+            elif kind == "check":
+                attempt.tasks.append(loop.create_task(self._check(attempt, action[2])))
             elif kind == "decided":
+                if attempt.kind == "cft" and attempt.state == "RUNNING":
+                    attempt.state = "FINISHED"
                 if attempt.completion is None:
                     attempt.completion = self._completion(attempt, "decided")
                     self._send(attempt, ORCHESTRATOR, "completion", attempt.completion)

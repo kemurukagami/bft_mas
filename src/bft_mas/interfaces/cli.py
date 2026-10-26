@@ -152,7 +152,7 @@ def node(args) -> int:
             raise InputError("agent", f"{args.agent} is not in the deployment")
         key = load_key(args.key, party, deployment)
         behavior = load_behavior(args.behavior, args.agent, deployment) if args.behavior else None
-        adapter = ReferenceAdapter(emulate_quotes=args.emulate_quotes, ranking_ms=args.ranking_ms)
+        adapter = ReferenceAdapter(emulate_quotes=args.emulate_quotes, ranking_ms=args.ranking_ms, check_ms=args.check_ms)
         journal = open(args.journal, "a") if args.journal else None
     except InputError as exc:
         return _emit({"node_status": "INVALID_INPUT", "error": {"path": exc.path, "message": exc.message}}, 2)
@@ -258,6 +258,7 @@ def main(argv=None) -> int:
     sub.add_argument("--adapter", choices=("reference",), default="reference")
     sub.add_argument("--emulate-quotes", action="store_true", help="reference adapter: take each task's quoted time")
     sub.add_argument("--ranking-ms", type=int, default=0, help="reference adapter: time of each ranking run")
+    sub.add_argument("--check-ms", type=int, default=0, help="reference adapter: time of each CFT check")
     sub.add_argument("--behavior", type=Path, help="tests only: scripted lies (byzantine fault fields)")
     sub.add_argument("--journal", type=Path, help="append the node's journal here as JSON lines")
     sub = commands.add_parser("orchestrate", help="plan a batch and run it on the deployment's nodes")

@@ -20,6 +20,7 @@ from bft_mas.optimization.scip import ScipSolver
 ONLINE = Path(__file__).resolve().parents[1] / "examples" / "online"
 AGENTS = ("a1", "a2", "a3", "a4")
 FAST = {"output_wait_ms": 2000, "ranking_wait_ms": 1000, "view_timeout_ms": 2000}
+CFT_FAST = {"leader_wait_ms": 2000, "ballot_wait_ms": 1000, "ranking_wait_ms": 1000, "store_wait_ms": 1000}
 
 
 def free_ports(n: int) -> list[int]:
@@ -60,6 +61,10 @@ def batch_document(name="bft_f1", deadline_s=None, timing=None, grace_ms=None, b
             runtime.pop("rank_pbft", None)
         else:
             runtime.setdefault("rank_pbft", dict(FAST))
+        if backend == "protocols-net-v1":
+            runtime.setdefault("propose_amend_rate", dict(CFT_FAST))
+        else:
+            runtime.pop("propose_amend_rate", None)
     if timing is not None:
         runtime["rank_pbft"] = {**FAST, **timing}
     if grace_ms is not None:
