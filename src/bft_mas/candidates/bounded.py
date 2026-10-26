@@ -353,6 +353,9 @@ class Search:
         search = self._average_cft if mode == Mode.CFT else self._average_bft
         context = dict(task=task, mask=mask, k=k, limit=limit, base=base, client=client, dispatch=dispatch,
                        arrays=(run, dispatched, execution, check, check_ms, rank, rank_ms))
+        if mode == Mode.BFT:                         # shared by every leader region: none depends on it
+            context.update(key=run + rank, skybands={}, capped={})
+            context["tops"] = self._region_top(context["key"], mask, k)
         found, pending = {}, []
         for lead_region in sorted({int(r) for r in region[mask]}):
             relaxed, deadline = search(lead_region, context, None, np.inf)
@@ -458,15 +461,14 @@ class Search:
         the time adds the slowest dispatch-and-run to the slowest ranking: the caps pair a radius with a ranking time."""
         task, mask, k, limit, base, client, dispatch = (context[x] for x in
                                                          ("task", "mask", "k", "limit", "base", "client", "dispatch"))
-        run, dispatched, _, _, _, rank, rank_ms = context["arrays"]
+        _, dispatched, _, _, _, _, rank_ms = context["arrays"]
         price, latency, region, regions = self.price, self.latency, self.region, self.regions
         _, change = self.rates
-        key = run + rank
+        key, tops, skybands, capped_cache = context["key"], context["tops"], context["skybands"], context["capped"]
         follower_offset = (dispatch + price[:, client] + (6 * k - 5) * price[lead_region]
                            + self._share(change, 6 * (k - 1) * price[lead_region]))
         leader_offset = int(dispatch[lead_region] + price[lead_region, client])
         fixed = base + int(latency[lead_region, client])
-        tops = self._region_top(key, mask, k)
         if len(tops[lead_region]) == 0:
             return None, None
         if deadline is None:
@@ -476,19 +478,27 @@ class Search:
             return relaxed + (self._latency(task, Mode.BFT, relaxed[2], relaxed[1]),), None
         radius = latency[lead_region]
         has = np.array([len(top) > 0 for top in tops])
-        skybands = {}
 
         def capped(p, time_left):
             """Per region: the k cheapest agents that rank within p ms and finish running within time_left."""
-            if p not in skybands:
+            if p not in skybands:                    # one flat array, region by region, each in price order
                 bands = []
                 for agents in self.by_region:
                     agents = agents[mask[agents] & (rank_ms[agents] <= p)]
                     agents = agents[np.lexsort((agents, key[agents]))]
-                    keep = _skyband(dispatched[agents], k)
-                    bands.append((agents[keep], dispatched[agents][keep]))
-                skybands[p] = bands
-            return [agents[times <= time_left][:k] for agents, times in skybands[p]]
+                    bands.append(agents[_skyband(dispatched[agents], k)])
+                flat = np.concatenate(bands)
+                skybands[p] = (flat, dispatched[flat], np.repeat(np.arange(regions), [len(b) for b in bands]))
+            if (p, time_left) not in capped_cache:
+                flat, times, where = skybands[p]
+                ok = times <= time_left
+                flat, where = flat[ok], where[ok]
+                counts = np.bincount(where, minlength=regions)
+                first = np.cumsum(counts) - counts            # each region's start in the filtered array
+                keep = np.arange(len(flat)) - first[where] < k
+                flat, where = flat[keep], where[keep]
+                capped_cache[p, time_left] = np.split(flat, np.cumsum(np.bincount(where, minlength=regions))[:-1])
+            return capped_cache[p, time_left]
 
         best = None
         for cap in sorted({int(x) for x in radius[has]}):
