@@ -6,13 +6,12 @@ CFT committees run single-decree Paxos; BFT committees run PBFT.
 
 from dataclasses import dataclass
 
-from bft_mas.domain import Mode, PlanningSnapshot, TaskSpec
+from bft_mas.domain import PROTOCOLS_AVERAGE, PROTOCOLS_WORST, Mode, PlanningSnapshot, TaskSpec
 from bft_mas.policies import remaining_microseconds
 
 PAXOS_MESSAGES_PER_FOLLOWER = 5      # prepare, promise, accept, accepted, decide
 PAXOS_HOPS = 4                       # two round trips between the leader and its followers
 PBFT_HOPS = 5                        # pre-prepare, then prepare and commit, each at most two leader hops
-PROTOCOLS_V1 = "protocols-v1"       # the cost model of DEC-99: the chosen protocols, worst case
 
 
 @dataclass(frozen=True)
@@ -57,7 +56,9 @@ class ProtocolEstimators:
 
     def estimate(self, task: TaskSpec, members: tuple[str, ...], mode: Mode, leader: str) -> Estimate:
         """Cost and latency of one committee with a designated leader (Paxos) or primary (PBFT)."""
-        if self.config.cost_model == PROTOCOLS_V1 and mode != Mode.DIRECT:
+        if mode != Mode.DIRECT and self.config.cost_model == PROTOCOLS_AVERAGE:
+            return self._average(task, members, mode, leader)
+        if mode != Mode.DIRECT and self.config.cost_model == PROTOCOLS_WORST:
             return self._protocol(task, members, mode, leader)
         price, latency, region = self.price, self.latency, self.region
         o, c, lead = self.orchestrator, task.client_region, region[leader]
@@ -88,8 +89,66 @@ class ProtocolEstimators:
             tuple((q.task_id, q.agent_id, q.version) for q in quotes),
         )
 
+    def _average(self, task: TaskSpec, members: tuple[str, ...], mode: Mode, leader: str) -> Estimate:
+        """`protocols-average-v1` (DEC-102, DEC-103): the fault-free path of propose, amend, rate (CFT) or rank, then
+        agree (BFT), plus the expected cost of amendment rounds and changes of leader at the configured rates.
+
+        The exact cost prices every message on its own link. The budgeted cost routes a message between two
+        followers through the leader, each end paying its own leg, so every member's share depends only on its link
+        to the leader; each member's expected share of a rate's extra work is rounded up on its own, and the exact
+        cost rounds the whole extra once. Checks and rankings come from the quotes. The time is the fault-free path:
+        the rates do not change it."""
+        price, latency, region = self.price, self.latency, self.region
+        o, c, lead = self.orchestrator, task.client_region, region[leader]
+        quotes = {m: self.quotes[task.task_id, m] for m in members}
+        followers = [m for m in members if m != leader]
+        n = len(members)
+        link = {m: price[lead, region[m]] for m in followers}
+        to_leader = sum(link.values())                                           # H(G, L)
+        orchestration = 2 * price[c, o] + sum(2 * price[o, region[m]] for m in members)
+        radius = max((latency[lead, region[m]] for m in followers), default=0)
+        amend, change = (self.config.amendment_permille, self.config.leader_change_permille) if followers else (0, 0)
+
+        def share(rate, amount):
+            return -(-rate * amount // 1000)
+
+        if mode == Mode.CFT:
+            run = quotes[leader].compute_cost
+            compute = run + sum(quotes[m].check_cost for m in followers)        # the leader runs, the others check
+            result = price[lead, c]
+            planned = actual = 5 * to_leader          # ballot, verdict, store, acknowledgement, decided notice
+            if amend:                                 # every follower rejects: versions, ranking requests, rankings
+                planned += share(amend, quotes[leader].ranking_cost) + sum(
+                    share(amend, (2 * n - 1) * link[m] + quotes[m].ranking_cost) for m in followers)
+                versions = sum(price[region[a], region[b]] for a in followers for b in members if b != a)
+                actual += share(amend, versions + 2 * to_leader + sum(q.ranking_cost for q in quotes.values()))
+            if change:                                # takeover requests, then one more fault-free pass
+                planned += share(change, run + result) + sum(
+                    share(change, 6 * link[m] + quotes[m].check_cost) for m in followers)
+                actual += share(change, run + result + 6 * to_leader + sum(quotes[m].check_cost for m in followers))
+            checked = max((2 * latency[lead, region[m]] + quotes[m].check_ms for m in followers), default=0)
+            network_ms = latency[o, lead] + quotes[leader].execution_ms + checked + 2 * radius + latency[lead, c]
+        else:
+            compute = sum(q.compute_cost + q.ranking_cost for q in quotes.values())   # every member runs and ranks
+            regions = [region[m] for m in members]
+            result = sum(price[r, c] for r in regions)
+            pairs = sum(price[x, y] for i, x in enumerate(regions) for y in regions[i + 1:])     # S(G)
+            actual = 6 * pairs + to_leader            # outputs, rankings, pre-prepare, prepares, commits
+            planned = (6 * n - 5) * to_leader
+            if change:                                # the view change and the new view's phases
+                planned += sum(share(change, 6 * (n - 1) * link[m]) for m in followers)
+                actual += share(change, 6 * pairs)
+            # outputs, ranking, ranking to the primary, pre-prepare, prepares, commits, replies (D <= 2R)
+            network_ms = (max(latency[o, region[m]] + quotes[m].execution_ms for m in members)
+                          + max(q.ranking_ms for q in quotes.values()) + 9 * radius + latency[lead, c])
+        return Estimate(
+            leader, compute, orchestration, planned, result, actual,
+            self.config.setup_ms + network_ms + self.agreement[mode][task.fault_tolerance],
+            tuple((q.task_id, q.agent_id, q.version) for q in (quotes[m] for m in members)),
+        )
+
     def _protocol(self, task: TaskSpec, members: tuple[str, ...], mode: Mode, leader: str) -> Estimate:
-        """`protocols-v1` (DEC-99): propose, amend, rate (CFT) or rank, then agree (BFT). The planned cost and
+        """`protocols-worst-v1` (DEC-99, renamed by DEC-103): propose, amend, rate (CFT) or rank, then agree (BFT). The planned cost and
         time are the worst case (DEC-63; DESIGN 9.8, 9.7), the exact cost the normal case. A check and a ranking
         cost what the member's run costs and take as long."""
         price, latency, region = self.price, self.latency, self.region

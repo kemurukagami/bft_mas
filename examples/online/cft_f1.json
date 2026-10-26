@@ -167,6 +167,8 @@
         "version": 1,
         "compute_cost": 10,
         "execution_ms": 500,
+        "check_ms": 200,
+        "check_cost": 4,
         "expires_at": "2026-09-28T12:01:00Z"
       },
       {
@@ -175,6 +177,8 @@
         "version": 1,
         "compute_cost": 10,
         "execution_ms": 500,
+        "check_ms": 200,
+        "check_cost": 4,
         "expires_at": "2026-09-28T12:01:00Z"
       },
       {
@@ -183,6 +187,8 @@
         "version": 1,
         "compute_cost": 10,
         "execution_ms": 500,
+        "check_ms": 200,
+        "check_cost": 4,
         "expires_at": "2026-09-28T12:01:00Z"
       }
     ],

@@ -98,7 +98,8 @@ def test_fault_free_runs_commit_within_the_estimate(envelope, name, commit):
     assert t["state"] == "SUCCEEDED" and t["harness"]["correct"] and t["harness"]["within_assumptions"]
     assert t["decided_at_us"] == t["observed_latency_us"] == commit <= t["estimated_latency_ms"] * 1000
     candidate = result.planning.solver.plan.selected[0]
-    assert result.accounting["charged_cost"] == candidate.actual_total_cost <= candidate.total_cost <= 100
+    budget = result.accounting["tasks"][0]["budget"]
+    assert result.accounting["charged_cost"] == candidate.actual_total_cost <= candidate.total_cost <= budget
     assert all(a["cleanup"] == "STOPPED" for a in result.attempts)
     assert {m["release_reason"] for a in result.attempts for m in a["members"]} == {"COMPLETION_NOTICE"}
     assert result.manifest["run_id"] and t["attempt_id"] and t["agreement_backend"] == "central-sim-v1"
@@ -108,6 +109,8 @@ def test_fault_free_runs_commit_within_the_estimate(envelope, name, commit):
 def test_modes_stay_distinct_at_f0(envelope, mode):
     data = envelope("direct")
     data["planning"]["tasks"][0]["allowed_modes"] = [mode]
+    for quote in data["planning"]["quotes"]:                    # a lone BFT member still ranks its own output
+        quote.update(ranking_ms=200, ranking_cost=4)
     result = run(data)
     membership = result.memberships[0]
     assert (membership["mode"], membership["threshold"], len(membership["members"])) == (mode, 1, 1)
@@ -122,7 +125,7 @@ def test_bft_commits_despite_one_crash(envelope):
     a2 = member(result, "a2")
     assert a2["started_at_us"] is None and a2["crashed_at_us"] == 0
     assert (a2["release_reason"], a2["hold_released_at_us"]) == ("ENFORCED_STOP", 1100000)
-    assert result.metrics["cleanup_at_us"] == 1100000 and result.accounting["charged_cost"] == 78
+    assert result.metrics["cleanup_at_us"] == 1100000 and result.accounting["charged_cost"] == 109
 
 
 def test_bft_commits_despite_one_wrong_value(envelope):
@@ -138,10 +141,14 @@ def test_cft_commits_despite_one_crash(envelope):
 
 
 def test_fault_free_random_batches_commit_within_their_estimates(scenario):
-    """Over random networks, modes, and batches: every task commits, no later than its estimate."""
+    """Over random networks, modes, and batches: every task commits, no later than its estimate. The central collector
+    lets every member run at once, as the legacy model prices it; the protocols' own runs against the default model
+    are checked in test_protocols_sim."""
     dispatched = 0
     for seed in range(40):
-        sim = parse_simulation(as_simulation(random_scenario(scenario, seed)))
+        data = random_scenario(scenario, seed)
+        data["config"]["cost_model"] = "textbook-v1"
+        sim = parse_simulation(as_simulation(data))
         planning = plan_snapshot(sim.planning)
         if not planning.accepted:
             continue
@@ -176,7 +183,7 @@ def test_duplicate_requests_execute_once(envelope):
     assert t["state"] == "SUCCEEDED" and t["evidence"]["duplicates"] == 1
     assert member(result, "a1")["worker_us"] == 500000
     assert result.metrics["messages"]["duplicated"] == {"request": 3}
-    assert result.accounting["charged_cost"] == 78
+    assert result.accounting["charged_cost"] == 109
 
 
 def test_replays_spoofs_outsiders_and_equivocation_add_no_weight(envelope):
@@ -247,6 +254,7 @@ def test_direct_mode_can_commit_a_wrong_value(envelope):
                                                     ("2026-09-28T12:00:00.624999Z", "EXPIRED", 624999)])
 def test_quorum_plus_processing_at_the_deadline(envelope, deadline, state, decided):
     data = envelope()
+    data["planning"]["config"]["cost_model"] = "textbook-v1"     # its estimate (624 ms) lets the plan dispatch
     data["planning"]["tasks"][0]["deadline_at"] = deadline
     t = task(run(data, execution_ms=durations(511)))                       # commit at 625 ms
     assert (t["state"], t["decided_at_us"]) == (state, decided)
@@ -270,7 +278,7 @@ def test_cancellation_at_the_commit_instant_wins(envelope):
     t = task(result)
     assert (t["state"], t["reason"], t["decided_at_us"]) == ("CANCELLED", "SCRIPTED_CANCELLATION", 614000)
     assert [e["detail"]["state"] for e in events(result, "decision")] == ["CANCELLED"]
-    assert result.accounting["charged_cost"] == 78
+    assert result.accounting["charged_cost"] == 109
 
 
 def test_cancellation_stops_running_work(envelope):
@@ -280,7 +288,7 @@ def test_cancellation_stops_running_work(envelope):
     assert {member(result, a)["state"] for a in MEMBERS} == {"STOPPED"}
     assert member(result, "a1")["worker_us"] == 90000                       # from 12 ms to 102 ms
     assert "result" not in result.metrics["messages"]["sent"]
-    assert result.accounting["charged_cost"] == 78
+    assert result.accounting["charged_cost"] == 109
 
 
 def test_decision_precedes_cleanup_and_late_results_change_nothing(envelope):
@@ -378,7 +386,7 @@ def test_planning_delay_rejects_the_whole_batch(envelope, case, delay, reason):
 @pytest.mark.parametrize("delay,dispatched", [(0, True), (1, False)])
 def test_an_estimate_ending_exactly_at_the_deadline_may_dispatch(envelope, delay, dispatched):
     data = envelope()
-    data["planning"]["tasks"][0]["deadline_at"] = "2026-09-28T12:00:00.624Z"       # the estimate is 624 ms
+    data["planning"]["tasks"][0]["deadline_at"] = "2026-09-28T12:00:00.832Z"       # the estimate is 832 ms
     result = run(data, planning_delay_ms=delay)
     assert result.dispatch["dispatched"] == dispatched
 
@@ -416,6 +424,8 @@ def test_generation_limit_and_an_empty_bounded_pool_never_dispatch(envelope):
     data = envelope()
     data["planning"]["config"].update(search="exact", generation_limit=1)
     data["planning"]["tasks"][0]["allowed_modes"] = ["cft", "bft"]          # 4 + 1 possible committees
+    for quote in data["planning"]["quotes"]:
+        quote.update(check_ms=200, check_cost=4)
     result = simulate(parse_simulation(data), ScipSolver())
     assert (result.run_status, result.planning.planning_status, exit_code(result)) == ("NOT_DISPATCHED", "GENERATION_LIMIT", 4)
     data = envelope()
@@ -481,8 +491,8 @@ def test_slot_holds_are_all_or_none_within_the_assignable_baseline(envelope):
 ])
 def test_the_charge_is_the_exact_cost_whatever_happens(envelope, faults):
     accounting = run(envelope(), faults).accounting
-    assert accounting["tasks"] == [{"task_id": "task-1", "budget": 100, "planned_cost": 90, "charged_cost": 78}]
-    assert (accounting["planned_cost"], accounting["charged_cost"]) == (90, 78)
+    assert accounting["tasks"] == [{"task_id": "task-1", "budget": 150, "planned_cost": 127, "charged_cost": 109}]
+    assert (accounting["planned_cost"], accounting["charged_cost"]) == (127, 109)
 
 
 def test_link_latency_sets_message_delays(envelope):

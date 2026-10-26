@@ -68,7 +68,7 @@ def protocol_messages(mode, members, leader):
 
 
 def protocol_committee(snapshot, task, mode, members, leader):
-    """`protocols-v1` (DEC-99): the normal case exactly, from message lists; the planned worst case from DESIGN
+    """`protocols-worst-v1` (DEC-99): the normal case exactly, from message lists; the planned worst case from DESIGN
     9.8 and 9.7, with checks and rankings priced as runs and the latency bound of DEC-99."""
     price, latency = tables(snapshot)
     agent_region = {a.agent_id: a.region for a in snapshot.agents}
@@ -113,9 +113,94 @@ def protocol_committee(snapshot, task, mode, members, leader):
                 latency=snapshot.config.setup_ms + network + processing)
 
 
+def average_committee(snapshot, task, mode, members, leader):
+    """`protocols-average-v1` (DEC-102, DEC-103): the protocols' fault-free path, plus the expected extra work at the
+    configured rates (per mille). Exact: each message on its own link, the extra rounded up once. Budgeted: a message
+    between two followers is two legs through the leader, each charged to the follower at its end, and each member's
+    expected extra is rounded up on its own."""
+    price, latency = tables(snapshot)
+    where = {a.agent_id: a.region for a in snapshot.agents}
+    where.update(client=task.client_region, orchestrator=snapshot.network.orchestrator_region)
+    q = {m: next(x for x in snapshot.quotes if x.task_id == task.task_id and x.agent_id == m) for m in members}
+    followers = [m for m in members if m != leader]
+    n = len(members)
+    cfg = snapshot.config
+
+    def cost(src, dst):
+        return price[where[src], where[dst]]
+
+    def ceil_per_mille(rate, amount):
+        whole, rest = divmod(rate * amount, 1000)
+        return whole + (rest > 0)
+
+    def legs(pairs):
+        """Each follower's budgeted share of a list of member-to-member messages."""
+        owed = {m: 0 for m in followers}
+        for src, dst in pairs:
+            for end in (src, dst):
+                if end != leader:
+                    owed[end] += cost(end, leader)
+        return owed
+
+    orchestration = 2 * cost("client", "orchestrator") + sum(cost("orchestrator", m) + cost(m, "orchestrator")
+                                                             for m in members)
+    everyone = [(a, b) for a in members for b in members if a != b]
+    if mode == Mode.CFT:
+        between = []
+        for b in followers:                       # ballot, verdict, store, acknowledgement, decided notice
+            between += [(leader, b), (b, leader), (leader, b), (b, leader), (leader, b)]
+        compute = q[leader].compute_cost + sum(q[b].check_cost for b in followers)
+        result = cost(leader, "client")
+        exact = sum(cost(a, b) for a, b in between)
+        planned = sum(legs(between).values())
+        if cfg.amendment_permille and followers:
+            rate = cfg.amendment_permille
+            amendment = ([(a, b) for a in followers for b in members if b != a]
+                         + [(leader, b) for b in followers] + [(b, leader) for b in followers])
+            owed = legs(amendment)
+            planned += ceil_per_mille(rate, q[leader].ranking_cost)
+            planned += sum(ceil_per_mille(rate, owed[b] + q[b].ranking_cost) for b in followers)
+            exact += ceil_per_mille(rate, sum(cost(a, b) for a, b in amendment) + sum(q[m].ranking_cost for m in members))
+        if cfg.leader_change_permille and followers:
+            rate = cfg.leader_change_permille
+            again = [(b, leader) for b in followers] + between
+            owed = legs(again)
+            planned += ceil_per_mille(rate, q[leader].compute_cost + result)
+            planned += sum(ceil_per_mille(rate, owed[b] + q[b].check_cost) for b in followers)
+            exact += ceil_per_mille(rate, sum(cost(a, b) for a, b in again) + q[leader].compute_cost + result
+                                    + sum(q[b].check_cost for b in followers))
+        hop = {b: latency[where[leader], where[b]] for b in followers}
+        radius = max(hop.values(), default=0)
+        steps = [latency[where["orchestrator"], where[leader]], q[leader].execution_ms,
+                 max((hop[b] + q[b].check_ms + hop[b] for b in followers), default=0), radius, radius,
+                 latency[where[leader], where["client"]]]
+    else:
+        between = (everyone + [(b, leader) for b in followers] + [(leader, b) for b in followers]
+                   + [(b, x) for b in followers for x in members if x != b] + everyone)
+        compute = sum(q[m].compute_cost + q[m].ranking_cost for m in members)
+        result = sum(cost(m, "client") for m in members)
+        exact = sum(cost(a, b) for a, b in between)
+        planned = sum(legs(between).values())
+        if cfg.leader_change_permille and followers:
+            rate = cfg.leader_change_permille
+            owed = legs(everyone * 3)
+            planned += sum(ceil_per_mille(rate, owed[b]) for b in followers)
+            exact += ceil_per_mille(rate, 3 * sum(cost(a, b) for a, b in everyone))
+        radius = max((latency[where[leader], where[b]] for b in followers), default=0)
+        steps = [max(latency[where["orchestrator"], where[m]] + q[m].execution_ms for m in members),
+                 2 * radius, max(q[m].ranking_ms for m in members), radius, radius, 2 * radius, 2 * radius,
+                 latency[where[leader], where["client"]] + radius]
+    processing = dict(dict(cfg.agreement_ms)[mode])[task.fault_tolerance]
+    return dict(compute=compute, orchestration=orchestration, agreement=planned, result=result, actual_agreement=exact,
+                total=compute + orchestration + planned + result, actual_total=compute + orchestration + exact + result,
+                latency=cfg.setup_ms + sum(steps) + processing)
+
+
 def committee(snapshot, task, mode, members, leader):
     """Cost phases, actual cost, and latency of one committee with a designated leader."""
-    if snapshot.config.cost_model == "protocols-v1" and mode != Mode.DIRECT:
+    if snapshot.config.cost_model == "protocols-average-v1" and mode != Mode.DIRECT:
+        return average_committee(snapshot, task, mode, members, leader)
+    if snapshot.config.cost_model == "protocols-worst-v1" and mode != Mode.DIRECT:
         return protocol_committee(snapshot, task, mode, members, leader)
     price, latency = tables(snapshot)
     agent_region = {a.agent_id: a.region for a in snapshot.agents}

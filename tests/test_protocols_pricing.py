@@ -1,4 +1,4 @@
-"""The cost model `protocols-v1` (DECISIONS DEC-99): the planner prices propose, amend, rate (CFT, DESIGN.md 9.8) and
+"""The cost model `protocols-worst-v1` (DECISIONS DEC-99, renamed by DEC-103): the planner prices propose, amend, rate (CFT, DESIGN.md 9.8) and
 rank, then agree (BFT, 9.7) with the worst case (DEC-63), a check and a ranking priced as a run. The estimators, the
 validator and the test oracle compute it independently; the bounded search stays exact per task."""
 
@@ -9,7 +9,7 @@ import pytest
 
 from bft_mas.bootstrap import plan_snapshot
 from bft_mas.candidates import generate
-from bft_mas.domain import InputError, Mode
+from bft_mas.domain import InputError, Mode, to_data
 from bft_mas.estimators import ProtocolEstimators
 from bft_mas.interfaces.scenario import parse_scenario
 import oracle
@@ -17,7 +17,7 @@ from scenarios import at, random_scenario, region_records
 
 
 def protocols(data):
-    data["config"]["cost_model"] = "protocols-v1"
+    data["config"]["cost_model"] = "protocols-worst-v1"
     return data
 
 
@@ -135,12 +135,26 @@ def test_exact_search_finds_the_optimum(scenario, seed):
         assert result.solver.plan.objective.planned_cost == expected
 
 
-def test_the_default_keeps_identities(scenario):
+def test_cost_model_identities(scenario):
+    """The default (the average case) is part of the identity; only the legacy model is left out, with absent
+    judgments and zero rates, so a scenario that names it hashes as it did before these fields existed."""
     plain = parse_scenario(scenario("bft_f1"))
-    data = scenario("bft_f1")
-    data["config"]["cost_model"] = "textbook-v1"
-    assert parse_scenario(data).snapshot_id == plain.snapshot_id
-    assert parse_scenario(protocols(scenario("bft_f1"))).snapshot_id != plain.snapshot_id
+    named = scenario("bft_f1")
+    named["config"]["cost_model"] = "protocols-average-v1"
+    assert parse_scenario(named).snapshot_id == plain.snapshot_id
+    assert to_data(plain.config)["cost_model"] == "protocols-average-v1"
+    legacy = scenario("bft_f1")
+    legacy["config"]["cost_model"] = "textbook-v1"
+    for quote in legacy["quotes"]:
+        for name in ("check_ms", "check_cost", "ranking_ms", "ranking_cost"):
+            quote.pop(name, None)
+    legacy = parse_scenario(legacy)
+    data = to_data(legacy)
+    assert "cost_model" not in data["config"] and "amendment_permille" not in data["config"]
+    assert all(set(q) == {"task_id", "agent_id", "version", "compute_cost", "execution_ms", "expires_at"}
+               for q in data["quotes"])
+    worst = parse_scenario(protocols(scenario("bft_f1")))
+    assert len({plain.snapshot_id, legacy.snapshot_id, worst.snapshot_id}) == 3
 
 
 def test_unknown_cost_model(scenario):

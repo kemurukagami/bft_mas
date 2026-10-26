@@ -141,8 +141,8 @@ def test_the_example_gets_an_east_and_a_west_region(scenario):
     # price steps and 41 ms, rounded up, on top of the bases.
     assert links == {("r01", "r01"): (1, 2), ("r01", "r02"): (5, 43), ("r02", "r02"): (1, 3)}
     planning = plan_snapshot(parse_scenario(result))
-    # The BFT task stays in the east at 90; the direct task uses the west agent, now 5 credits per message away.
-    assert planning.accepted and planning.solver.plan.objective.planned_cost == 90 + 27
+    # The BFT task stays in the east at 127; the direct task uses the west agent, now 5 credits per message away.
+    assert planning.accepted and planning.solver.plan.objective.planned_cost == 127 + 27
 
 
 @pytest.mark.parametrize("seed", range(8))

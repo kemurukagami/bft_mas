@@ -164,6 +164,7 @@ def random_snapshot(scenario, seed):
                       for t in data["tasks"] for a in data["agents"]]
     data["config"]["agreement_ms"] = {"direct": {"0": 0}, "cft": {"0": 20, "1": 50, "2": 80},
                                       "bft": {"0": 40, "1": 100, "2": 160}}
+    data["config"]["cost_model"] = "textbook-v1"        # the legacy model; the protocols' are in test_average_pricing
     return parse_scenario(data), rng
 
 
@@ -205,8 +206,10 @@ def test_bft_bound_never_underestimates_and_is_within_twice(scenario, seed):
 
 
 def test_zero_fault_tolerance_modes_cost_the_same(scenario):
+    """Under the legacy model; the average model's BFT member also ranks its own output (test_average_pricing)."""
     data = scenario("direct")
     data["tasks"][0]["allowed_modes"] = ["direct", "cft", "bft"]
+    data["config"]["cost_model"] = "textbook-v1"
     candidates = generate(parse_scenario(data)).reports[0].candidates
     for agent in ("a1", "a2"):
         own = [c for c in candidates if c.members == (agent,)]

@@ -13,8 +13,9 @@ from pathlib import Path
 
 from bft_mas.domain import InputError, to_data
 from bft_mas.interfaces.scenario import array, integer, parse_scenario, read_json, record, string, timestamp
-from bft_mas.interfaces.simulation import PROFILE_FIELDS, node_profile, number, parse_simulation
-from bft_mas.quoting import Catalog, GpuBilling, Node, TokenBilling, estimate, quote_values
+from bft_mas.domain import TEXTBOOK, Mode
+from bft_mas.interfaces.simulation import PROFILE_FIELDS, distribution, node_profile, number, parse_simulation
+from bft_mas.quoting import Catalog, GpuBilling, Judgment, Node, TokenBilling, estimate, judgment_estimate, quote_values
 from bft_mas.simulation.records import Distribution, NodeProfile
 from bft_mas.workloads import EXECUTORS
 
@@ -44,7 +45,7 @@ def parse_catalog(data) -> Catalog:
             raise InputError(root + ".catalog_schema_version", "only version 1 is supported")
     record(data, root, ("catalog_schema_version", "credit_usd", "nodes", "agents"),
            ("time_percentile", "cost_basis", "quote_validity_s", "samples", "seed", "tasks", "default_prompt_tokens",
-            "notes"))
+            "notes", "judgments"))
     if "notes" in data:
         for i, note in enumerate(array(data["notes"], root + ".notes")):
             string(note, f"{root}.notes[{i}]")
@@ -79,6 +80,18 @@ def parse_catalog(data) -> Catalog:
                       integer(raw["prompt_tokens"], at + ".prompt_tokens", 0, 10**7) if "prompt_tokens" in raw else None))
     if len({t for t, _, _ in tasks}) != len(tasks):
         raise InputError(root + ".tasks", "duplicate tasks")
+    judgments = []
+    if "judgments" in data:                      # DEC-103: the lengths of a check and a ranking
+        at = root + ".judgments"
+        raw = record(data["judgments"], at, ("check", "ranking"), ("source",))
+        if "source" in raw:
+            string(raw["source"], at + ".source")
+        for kind in ("check", "ranking"):
+            j = record(raw[kind], f"{at}.{kind}", ("template_tokens", "output_tokens"), ("per_candidate_tokens",))
+            judgments.append((kind, Judgment(
+                integer(j["template_tokens"], f"{at}.{kind}.template_tokens", 0, 10**6),
+                integer(j.get("per_candidate_tokens", 0), f"{at}.{kind}.per_candidate_tokens", 0, 10**6),
+                distribution(j["output_tokens"], f"{at}.{kind}.output_tokens"))))
     return Catalog(
         number(data["credit_usd"], root + ".credit_usd", positive=True),
         integer(data.get("time_percentile", 90), root + ".time_percentile", 1, 100), basis,
@@ -87,6 +100,7 @@ def parse_catalog(data) -> Catalog:
         integer(data.get("seed", 0), root + ".seed", 0, 2**63 - 1),
         tuple(nodes), tuple(sorted(agents)), tuple(sorted(tasks, key=lambda t: t[0])),
         integer(data.get("default_prompt_tokens", 0), root + ".default_prompt_tokens", 0, 10**7),
+        tuple(judgments),
     )
 
 
@@ -119,7 +133,16 @@ def apply_catalog(document, catalog: Catalog) -> tuple[dict, dict]:
     """The document with regenerated quotes (and, for an envelope, the matching latency model),
     and a report of the estimates behind them."""
     envelope = isinstance(document, dict) and "simulation_schema_version" in document
-    snapshot = parse_simulation(document).planning if envelope else parse_scenario(document)
+    # The input may lack the judgments this tool writes, which the average-case model requires: read it under the
+    # legacy model, which needs none; the result is checked under its own model below.
+    reading = deepcopy(document)
+    config = (reading.get("planning") if envelope else reading) if isinstance(reading, dict) else None
+    config = config.get("config") if isinstance(config, dict) else None
+    if isinstance(config, dict):
+        config["cost_model"] = TEXTBOOK
+        config.pop("amendment_permille", None)
+        config.pop("leader_change_permille", None)
+    snapshot = parse_simulation(reading).planning if envelope else parse_scenario(reading)
     tasks = {t.task_id: t for t in snapshot.tasks}
     agents = {a.agent_id for a in snapshot.agents}
     nodes = {n.profile.name: n for n in catalog.nodes}
@@ -154,21 +177,36 @@ def apply_catalog(document, catalog: Catalog) -> tuple[dict, dict]:
     quoted_agents = {agent_id for agent_id, _ in catalog.agents}
     kept = [q for q in planning["quotes"] if q["agent_id"] not in quoted_agents]
     expires = snapshot.planning_time + timedelta(seconds=catalog.quote_validity_s)
-    cache, quotes = {}, []
+    cache, judged, quotes = {}, {}, []
     for task_id in sorted(tasks):
         category, prompt = settings[task_id]
+        task = tasks[task_id]
+        kinds = []                                # the judgments the task's committees make (DEC-103)
+        if catalog.judgments and task.fault_tolerance and Mode.CFT in task.allowed_modes:
+            kinds.append(("check", 1))
+        if catalog.judgments and (Mode.BFT in task.allowed_modes or (task.fault_tolerance and Mode.CFT in task.allowed_modes)):
+            size = 3 * task.fault_tolerance + 1 if Mode.BFT in task.allowed_modes else 2 * task.fault_tolerance + 1
+            kinds.append(("ranking", size))       # every output (BFT) or every version (CFT's amendment round)
         for agent_id, name in catalog.agents:
             key = (name, category, prompt)
             if key not in cache:
                 est = estimate(nodes[name], category, prompt, catalog)
                 cache[key] = (est, quote_values(nodes[name], est, prompt, catalog))
-            _, (execution_ms, credits, _) = cache[key]
+            run, (execution_ms, credits, _) = cache[key]
             quote = {"task_id": task_id, "agent_id": agent_id, "version": 1, "compute_cost": credits,
                      "execution_ms": execution_ms, "expires_at": to_data(expires)}
+            for kind, candidates in kinds:
+                jkey = (name, kind, category, prompt, candidates)
+                if jkey not in judged:
+                    est, length = judgment_estimate(nodes[name], kind, category, prompt, candidates, catalog, run)
+                    judged[jkey] = (est, length, quote_values(nodes[name], est, length, catalog))
+                _, _, (ms, cost, _) = judged[jkey]
+                quote.update({f"{kind}_ms": ms, f"{kind}_cost": cost})
             old = existing.get((task_id, agent_id))
             if old is not None:      # keep the version when nothing changed, so regenerating is idempotent
-                same = (old["compute_cost"], old["execution_ms"], timestamp(old["expires_at"], "quote")) == (
-                    credits, execution_ms, expires)
+                fields = ("compute_cost", "execution_ms", "check_ms", "check_cost", "ranking_ms", "ranking_cost")
+                same = (all(old.get(f) == quote.get(f) for f in fields)
+                        and timestamp(old["expires_at"], "quote") == expires)
                 quote["version"] = old["version"] if same else old["version"] + 1
             quotes.append(quote)
 
@@ -193,5 +231,11 @@ def apply_catalog(document, catalog: Catalog) -> tuple[dict, dict]:
             f"p{catalog.time_percentile}_s": round(est.percentile_ms / 1000, 3),
             "execution_ms": execution_ms, "price_usd": round(usd, 6), "compute_cost": credits,
         } for (name, category, prompt), (est, (execution_ms, credits, usd)) in sorted(cache.items())],
+        "judgments": [{
+            "node": name, "judgment": kind, "category": category, "candidates": candidates, "prompt_tokens": length,
+            "mean_output_tokens": round(est.mean_tokens, 1), "mean_s": round(est.mean_ms / 1000, 3),
+            f"p{catalog.time_percentile}_s": round(est.percentile_ms / 1000, 3),
+            "ms": ms, "price_usd": round(usd, 6), "cost": cost,
+        } for (name, kind, category, prompt, candidates), (est, length, (ms, cost, usd)) in sorted(judged.items())],
     }
     return result, report

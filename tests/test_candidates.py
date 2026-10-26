@@ -15,11 +15,15 @@ def test_bft_fixture(scenario):
     assert result.estimated_groups == 1
     candidate, = result.reports[0].candidates
     assert candidate.members == ("a1", "a2", "a3", "a4") and candidate.leader == "a1"
+    # One region, 1 credit and 2 ms a message. Every member runs (10) and ranks (4); orchestration 2 + 4 x 2; the
+    # members' messages are budgeted through the primary at (6n - 5) x 3 = 57 and cost 6 x 6 pairs + 3 = 39 exactly;
+    # four replies.
     assert (candidate.compute_cost, candidate.orchestration_cost, candidate.agreement_cost,
-            candidate.result_cost) == (40, 10, 36, 4)
-    assert (candidate.communication_cost, candidate.total_cost) == (50, 90)
-    assert (candidate.actual_agreement_cost, candidate.actual_total_cost) == (24, 78)
-    assert candidate.latency_ms == 10 + (2 + 500) + 5 * 2 + 2 + 100 == 624
+            candidate.result_cost) == (56, 10, 57, 4)
+    assert (candidate.communication_cost, candidate.total_cost) == (71, 127)
+    assert (candidate.actual_agreement_cost, candidate.actual_total_cost) == (39, 109)
+    # setup, dispatch and run, the slowest ranking, nine hops of the primary's radius, the reply, processing
+    assert candidate.latency_ms == 10 + (2 + 500) + 200 + 9 * 2 + 2 + 100 == 832
 
 
 def test_collective_skills_are_insufficient(scenario):
@@ -34,9 +38,9 @@ def test_collective_skills_are_insufficient(scenario):
 
 
 @pytest.mark.parametrize("budget,finish,candidates,reason", [
-    (90, "2026-09-28T12:00:00.624Z", 1, None),
-    (89, "2026-09-28T12:00:00.624Z", 0, "bft:OVER_BUDGET"),
-    (90, "2026-09-28T12:00:00.623Z", 0, "bft:DEADLINE_IMPOSSIBLE"),
+    (127, "2026-09-28T12:00:00.832Z", 1, None),
+    (126, "2026-09-28T12:00:00.832Z", 0, "bft:OVER_BUDGET"),
+    (127, "2026-09-28T12:00:00.831Z", 0, "bft:DEADLINE_IMPOSSIBLE"),
 ])
 def test_budget_deadline_boundaries(scenario, budget, finish, candidates, reason):
     data = scenario()
@@ -56,25 +60,29 @@ def split_committee(scenario, **task):
 
 
 def test_leader_is_the_cheapest_that_qualifies(scenario):
-    # Leading from the west costs 79 (two cheap follower links); leading from the east costs 91.
+    # Leading from the west costs 67: a run and two checks (18), orchestration 20, five messages to each follower
+    # (4 + 1) x 5, the answer 4. Leading from the east costs 79: two dear follower links, (4 + 4) x 5, but a cheap
+    # answer. The western leader's path is slower: 10 + 40 + 500 + (2 x 40 + 200) + 2 x 40 + 40 + 50 = 1,000 ms.
     candidate, = split_committee(scenario).candidates
-    assert (candidate.leader, candidate.total_cost, candidate.latency_ms) == ("a2", 79, 800)
-    # A deadline the western leader misses leaves the dearer eastern leader.
-    candidate, = split_committee(scenario, deadline_at="2026-09-28T12:00:00.790Z").candidates
-    assert (candidate.leader, candidate.total_cost, candidate.latency_ms) == ("a1", 91, 762)
+    assert (candidate.leader, candidate.total_cost, candidate.latency_ms) == ("a2", 67, 1000)
+    # A deadline the western leader misses leaves the dearer eastern leader: 10 + 2 + 500 + 280 + 80 + 2 + 50.
+    candidate, = split_committee(scenario, deadline_at="2026-09-28T12:00:00.950Z").candidates
+    assert (candidate.leader, candidate.total_cost, candidate.latency_ms) == ("a1", 79, 924)
 
 
 def test_group_rejection_reasons(scenario):
-    late = "2026-09-28T12:00:00.790Z"
-    report = split_committee(scenario, deadline_at=late, budget=85)    # cheap leader too slow, fast leader too dear
+    late = "2026-09-28T12:00:00.950Z"
+    report = split_committee(scenario, deadline_at=late, budget=70)    # cheap leader too slow, fast leader too dear
     assert not report.candidates and dict(report.group_rejections) == {"cft:NO_FEASIBLE_LEADER": 1}
-    report = split_committee(scenario, deadline_at="2026-09-28T12:00:00.700Z", budget=70)
+    report = split_committee(scenario, deadline_at="2026-09-28T12:00:00.700Z", budget=60)
     assert dict(report.group_rejections) == {"cft:OVER_BUDGET": 1, "cft:DEADLINE_IMPOSSIBLE": 1}
 
 
 def test_zero_f_retains_distinct_modes(scenario):
     data = scenario("direct")
     data["tasks"][0]["allowed_modes"] = ["direct", "cft", "bft"]
+    for quote in data["quotes"]:                       # a lone BFT member still ranks its own output
+        quote.update(ranking_ms=200, ranking_cost=4)
     result = generate(parse_scenario(data))
     candidates = result.reports[0].candidates
     assert len(candidates) == 6

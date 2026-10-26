@@ -21,12 +21,15 @@ PRICED = ROOT / "examples" / "simulation" / "priced_batch.json"
 
 FIXED = {"name": "fixed", "ttft_ms": 10, "prefill_ms_per_1k_tokens": 20, "tpot_ms": 5,
          "output_tokens": {"default": {"kind": "fixed", "value": 100}}}
+# A check writes 10 tokens and a ranking 20, after a 100-token template (DEC-103's judgments, fixed for the tests).
+JUDGMENTS = {"check": {"template_tokens": 100, "output_tokens": {"kind": "fixed", "value": 10}},
+             "ranking": {"template_tokens": 100, "output_tokens": {"kind": "fixed", "value": 20}}}
 
 
 def catalog(nodes=None, agents=None, **settings):
     data = {"catalog_schema_version": 1, "credit_usd": 0.000001,
             "nodes": nodes or [dict(FIXED, billing={"kind": "gpu_time", "usd_per_gpu_hour": 3.6, "gpus": 2, "share": 0.5})],
-            "agents": agents or [{"agent_id": "a1", "node": "fixed"}]}
+            "agents": agents or [{"agent_id": "a1", "node": "fixed"}], "judgments": JUDGMENTS}
     data.update(settings)
     return data
 
@@ -105,11 +108,14 @@ def test_quotes_and_latency_model_agree(envelope):
     quotes = result["planning"]["quotes"]
     # The sum workload's category is "arithmetic": 10 + 10 + 40 x 5 = 220 ms; 1 GPU x 0.22 s x US$3.60/h = 220 microdollars.
     assert {(q["execution_ms"], q["compute_cost"], q["version"]) for q in quotes} == {(220, 220, 2)}   # values changed: version 2
+    # A ranking reads the template, the task and four outputs of 40 tokens (760 tokens) and writes 20:
+    # 10 + 20 x 0.76 + 20 x 5 = 125.2 ms, quoted 126 ms and 126 credits.
+    assert {(q["ranking_ms"], q["ranking_cost"]) for q in quotes} == {(126, 126)}
     sim = parse_simulation(result)
     assert dict(sim.latency_model.agents) == {a: "fixed" for a in ("a1", "a2", "a3", "a4")}
     assert dict(sim.latency_model.prompt_tokens) == {"task-1": 500}
     planning = plan_snapshot(sim.planning)
-    assert planning.accepted and planning.solver.plan.selected[0].compute_cost == 4 * 220
+    assert planning.accepted and planning.solver.plan.selected[0].compute_cost == 4 * (220 + 126)
 
 
 def test_planning_scenarios_need_categories_and_keep_other_quotes(scenario):

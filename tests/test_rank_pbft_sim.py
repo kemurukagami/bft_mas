@@ -32,7 +32,9 @@ def test_normal_case_timeline_and_messages(envelope):
     result = run(envelope("bft_rank_f1"))
     t = task(result)
     assert result.run_status == "COMPLETED" and t["state"] == "SUCCEEDED" and t["agreement_backend"] == "rank-pbft-sim-v1"
-    assert t["decided_at_us"] == 724_000 and t["estimated_latency_ms"] == 624     # the planner does not price the protocol yet
+    # The planner's estimate prices the protocol's fault-free path: 10 + 502 + 200 + 9 x 2 + 2 + 100 ms of processing,
+    # which the simulator does not spend.
+    assert t["decided_at_us"] == 724_000 and t["estimated_latency_ms"] == 832
     assert t["committed"]["output"] == SUM and t["harness"]["correct"]
     assert result.metrics["messages"]["sent"] == {"request": 4, "output": 12, "ranking": 3, "pre_prepare": 3,
                                                   "prepare": 9, "commit": 12, "reply": 4, "completion": 4, "decision": 1}

@@ -23,6 +23,7 @@ from online import AGENTS, FAST, Cluster, batch, deployment_document, new_keys, 
 from test_rank_pbft import byz
 
 ROOT = Path(__file__).resolve().parents[1]
+SOURCE = {**os.environ, "PYTHONPATH": str(ROOT / "src")}     # the commands run this tree's package
 PROTOCOL = {"output": 12, "ranking": 3, "pre_prepare": 3, "prepare": 9, "commit": 12, "reply": 4}
 
 
@@ -64,7 +65,7 @@ def test_bft_committee_agrees_over_tcp():
     assert not cluster.errors() and not cluster.rejected()
     assert result.metrics["messages"]["sent"]["request"] == 4
     assert all(m["release_reason"] == "COMPLETION_NOTICE" for m in t["members"])
-    assert (result.accounting["planned_cost"], result.accounting["charged_cost"]) == (90, 78)
+    assert (result.accounting["planned_cost"], result.accounting["charged_cost"]) == (127, 109)
     m = result.memberships[0]
     assert (m["reply_threshold"], m["primaries"], m["threshold"]) == (2, ["a1", "a2", "a3", "a4"], 3)
     assert t["evidence"]["threshold"] == 2 and result.diagnostics["transport_errors"] == []
@@ -333,13 +334,13 @@ def test_nodes_and_the_orchestrator_as_processes(tmp_path):
             nodes.append(subprocess.Popen(
                 [sys.executable, "-m", "bft_mas", "node", "--deployment", deployment, "--agent", agent,
                  "--key", str(tmp_path / f"agent-{agent}.key"), "--journal", str(tmp_path / f"{agent}.jsonl")],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=SOURCE))
         for process in nodes:
             assert json.loads(process.stdout.readline())["node_status"] == "LISTENING"
         output = tmp_path / "run.json"
         done = subprocess.run([sys.executable, "-m", "bft_mas", "orchestrate", str(ROOT / "examples" / "online" / "bft_f1.json"),
                                "--deployment", deployment, "--key", str(tmp_path / "orchestrator.key"),
-                               "--output", str(output)], capture_output=True, text=True, timeout=60)
+                               "--output", str(output)], capture_output=True, text=True, timeout=60, env=SOURCE)
         assert done.returncode == 0, done.stderr
         result = json.loads(output.read_text())
         assert result["run_status"] == "COMPLETED" and result["tasks"][0]["committed"]["output"] == {"sum": 21}

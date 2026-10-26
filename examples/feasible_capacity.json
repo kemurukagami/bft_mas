@@ -198,7 +198,7 @@
       ],
       "input_ref": "inline:42",
       "input_digest": "73475cb40a568e8da8a045ced110137e159f890ac4da883b6b17dc651b3a8049",
-      "budget": 100,
+      "budget": 150,
       "deadline_at": "2026-09-28T12:00:01Z",
       "allowed_modes": [
         "bft"
@@ -240,6 +240,8 @@
       "version": 1,
       "compute_cost": 10,
       "execution_ms": 500,
+      "ranking_ms": 200,
+      "ranking_cost": 4,
       "expires_at": "2026-09-28T12:01:00Z"
     },
     {
@@ -248,6 +250,8 @@
       "version": 1,
       "compute_cost": 10,
       "execution_ms": 500,
+      "ranking_ms": 200,
+      "ranking_cost": 4,
       "expires_at": "2026-09-28T12:01:00Z"
     },
     {
@@ -256,6 +260,8 @@
       "version": 1,
       "compute_cost": 10,
       "execution_ms": 500,
+      "ranking_ms": 200,
+      "ranking_cost": 4,
       "expires_at": "2026-09-28T12:01:00Z"
     },
     {
@@ -264,6 +270,8 @@
       "version": 1,
       "compute_cost": 10,
       "execution_ms": 500,
+      "ranking_ms": 200,
+      "ranking_cost": 4,
       "expires_at": "2026-09-28T12:01:00Z"
     },
     {
@@ -272,6 +280,8 @@
       "version": 1,
       "compute_cost": 10,
       "execution_ms": 500,
+      "ranking_ms": 200,
+      "ranking_cost": 4,
       "expires_at": "2026-09-28T12:01:00Z"
     },
     {

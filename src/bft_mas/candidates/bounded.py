@@ -12,6 +12,14 @@ Under the cost model `protocols-v1` (DEC-99) the same holds with other price tag
 price times the model calls the worst case budgets, plus its own messages, plus an offset per region for its
 link to the leader; and the latency bound depends only on the leader's radius and the longest run, so the caps
 are the radius values, each with the longest run that still fits.
+
+Under `protocols-average-v1`, the default (DEC-102, DEC-103), a CFT committee's leader runs the task and its
+followers check the output, so the two roles have different price tags and times. The search takes the leader and
+the followers apart: the leader is one of the few agents of its region that no `k` others beat on both price and run
+time, and the followers are the cheapest that fit the time left by that leader, each region contributing only agents
+that no `k` others of the region beat on both price and check time. A BFT committee keeps one price tag for every
+member, and its time adds the slowest dispatch-and-run to the slowest ranking, so the caps are pairs of a radius and
+a ranking time.
 """
 
 import bisect
@@ -19,7 +27,8 @@ import bisect
 import numpy as np
 
 from bft_mas.domain import Mode, PlanningSnapshot, TaskSpec, committee_size
-from bft_mas.estimators import PAXOS_HOPS, PAXOS_MESSAGES_PER_FOLLOWER, PBFT_HOPS, PROTOCOLS_V1
+from bft_mas.domain import PROTOCOLS_AVERAGE, PROTOCOLS_WORST
+from bft_mas.estimators import PAXOS_HOPS, PAXOS_MESSAGES_PER_FOLLOWER, PBFT_HOPS
 from bft_mas.policies import remaining_microseconds
 
 
@@ -83,11 +92,14 @@ class Search:
         self.orchestrator = regions[snapshot.network.orchestrator_region]
         self.slots = np.array([a.available_slots for a in snapshot.agents], dtype=np.int64)
         self.agreement = {mode: dict(by_f) for mode, by_f in snapshot.config.agreement_ms}
-        self.protocols = snapshot.config.cost_model == PROTOCOLS_V1
-        self.tasks = {}
+        self.protocols = snapshot.config.cost_model == PROTOCOLS_WORST
+        self.average = snapshot.config.cost_model == PROTOCOLS_AVERAGE
+        self.rates = (snapshot.config.amendment_permille, snapshot.config.leader_change_permille)
+        self.tasks, self.judgments = {}, {}
         for task in snapshot.tasks:
             compute = np.zeros(len(self.ids), dtype=np.int64)
             execution = np.zeros(len(self.ids), dtype=np.int64)
+            judged = np.zeros((4, len(self.ids)), dtype=np.int64)    # check price, check ms, ranking price, ranking ms
             masks = {}
             for mode in task.allowed_modes:
                 eligible = [index[agent_id] for agent_id in pools[task.task_id, mode]]
@@ -96,9 +108,12 @@ class Search:
                 for i in eligible:
                     quote = quotes[task.task_id, self.ids[i]]
                     compute[i], execution[i] = quote.compute_cost, quote.execution_ms
+                    judged[:, i] = [quote.check_cost or 0, quote.check_ms or 0, quote.ranking_cost or 0,
+                                    quote.ranking_ms or 0]
             # dispatched: when each member would finish executing, after its dispatch arrives
             dispatched = self.latency[self.orchestrator, self.region] + execution
             self.tasks[task.task_id] = (regions[task.client_region], compute, dispatched, masks, execution)
+            self.judgments[task.task_id] = judged
 
     def _latency(self, task: TaskSpec, mode: Mode, members, leader: int) -> int:
         client, _, dispatched, _, execution = self.tasks[task.task_id]
@@ -106,6 +121,16 @@ class Search:
         followers = members[members != leader]
         lead = self.region[leader]
         radius = int(self.latency[lead, self.region[followers]].max()) if len(followers) else 0
+        if self.average and mode != Mode.DIRECT:
+            _, check_ms, _, ranking_ms = self.judgments[task.task_id][[0, 1, 2, 3]]
+            base = self.snapshot.config.setup_ms + self.agreement[mode][task.fault_tolerance]
+            if mode == Mode.CFT:
+                checked = int((2 * self.latency[lead, self.region[followers]] + check_ms[followers]).max()) \
+                    if len(followers) else 0
+                return (base + int(self.latency[self.orchestrator, lead]) + int(execution[leader]) + checked
+                        + 2 * radius + int(self.latency[lead, client]))
+            return (base + int(dispatched[members].max()) + int(ranking_ms[members].max()) + 9 * radius
+                    + int(self.latency[lead, client]))
         if self.protocols and mode != Mode.DIRECT:
             return (self.snapshot.config.setup_ms + self.agreement[mode][task.fault_tolerance]
                     + protocol_network_ms(mode, task.fault_tolerance, int(self.latency[self.orchestrator, lead]),
@@ -158,6 +183,8 @@ class Search:
     def best_committees(self, task: TaskSpec, mode: Mode, usable=None, best_only=False):
         """Cheapest committee within budget and deadline for each leader region, as
         (planned total cost, leader index, member indices). With best_only, only the cheapest overall."""
+        if self.average and mode != Mode.DIRECT:
+            return self._average_committees(task, mode, usable, best_only)
         client, key, dispatched, masks, execution = self.tasks[task.task_id]
         price, latency, region, regions = self.price, self.latency, self.region, self.regions
         protocol = self.protocols and mode != Mode.DIRECT
@@ -292,6 +319,193 @@ class Search:
         results = [(cost + constant, leader, members) for cost, leader, members in found.values()
                    if cost + constant <= task.budget]
         return [min(results)] if best_only and results else results
+
+    # -- the average-case cost model (DEC-102, DEC-103) ------------------------------------------------------------
+
+    def _average_committees(self, task: TaskSpec, mode: Mode, usable, best_only):
+        """`best_committees` under `protocols-average-v1`."""
+        client, run, dispatched, masks, execution = self.tasks[task.task_id]
+        check, check_ms, rank, rank_ms = self.judgments[task.task_id]
+        price, latency, region = self.price, self.latency, self.region
+        mask = masks[mode] & (self.slots > 0)
+        if usable is not None:
+            mask = mask & usable
+        k = committee_size(mode, task.fault_tolerance)
+        limit = remaining_microseconds(task, self.snapshot) // 1000
+        base = self.snapshot.config.setup_ms + self.agreement[mode][task.fault_tolerance]
+        constant = 2 * int(price[client, self.orchestrator])
+        dispatch = 2 * price[self.orchestrator]
+        if not mask.any():
+            return []
+        if k == 1:                                   # one member: it leads itself; no checks, rates or hops
+            cost = run + dispatch[region] + price[region, client] + constant
+            took = base + latency[region, client] + dispatched
+            if mode == Mode.BFT:                     # it still ranks its own output
+                cost, took = cost + rank, took + rank_ms
+            ok = mask & (took <= limit) & (cost <= task.budget)
+            results = []
+            for agents in self.by_region:
+                agents = agents[ok[agents]]
+                if len(agents):
+                    i = int(agents[np.lexsort((agents, cost[agents]))[0]])
+                    results.append((int(cost[i]), i, (i,)))
+            return [min(results)] if best_only and results else results
+        search = self._average_cft if mode == Mode.CFT else self._average_bft
+        context = dict(task=task, mask=mask, k=k, limit=limit, base=base, client=client, dispatch=dispatch,
+                       arrays=(run, dispatched, execution, check, check_ms, rank, rank_ms))
+        found, pending = {}, []
+        for lead_region in sorted({int(r) for r in region[mask]}):
+            relaxed, deadline = search(lead_region, context, None, np.inf)
+            if relaxed is None:
+                continue
+            if relaxed[3] <= limit:
+                found[lead_region] = relaxed[:3]
+            else:
+                pending.append((relaxed[0], lead_region))
+        best_cost = min((r[0] for r in found.values()), default=np.inf)
+        for cost, lead_region in sorted(pending):
+            if best_only and cost >= best_cost:
+                break
+            constrained, _ = search(lead_region, context, True, best_cost if best_only else np.inf)
+            if constrained is not None:
+                found[lead_region] = constrained[:3]
+                best_cost = min(best_cost, constrained[0])
+        results = [(cost + constant, leader, members) for cost, leader, members in found.values()
+                   if cost + constant <= task.budget]
+        return [min(results)] if best_only and results else results
+
+    @staticmethod
+    def _share(rate, amount):
+        return -(-rate * amount // 1000)
+
+    def _average_cft(self, lead_region, context, deadline, bound):
+        """CFT led from lead_region: (cost without the constant, leader, members, latency) and None, or, with
+        deadline set, the cheapest committee that meets the deadline (below bound)."""
+        task, mask, k, limit, base, client, dispatch = (context[x] for x in
+                                                         ("task", "mask", "k", "limit", "base", "client", "dispatch"))
+        run, _, execution, check, check_ms, rank, _ = context["arrays"]
+        price, latency, region = self.price, self.latency, self.region
+        amend, change = self.rates
+        share = self._share
+        mu = price[lead_region][region]                  # each agent's link price to the leader's region
+        hop = latency[lead_region][region]
+        follower_tag = (check + dispatch[region] + 5 * mu + share(amend, (2 * k - 1) * mu + rank)
+                        + share(change, 6 * mu + check))
+        to_client = int(price[lead_region, client])
+        leader_tag = (run + share(amend, rank) + share(change, run + to_client) + int(dispatch[lead_region]) + to_client)
+        leaders = np.flatnonzero(mask & (region == lead_region))
+        if len(leaders) == 0:
+            return None, None
+        leaders = leaders[np.lexsort((leaders, leader_tag[leaders]))]
+        followers = np.flatnonzero(mask)
+        fixed = base + int(latency[self.orchestrator, lead_region]) + int(latency[lead_region, client])
+
+        def committee_time(leader, chosen):
+            return (fixed + int(execution[leader]) + int((2 * hop[chosen] + check_ms[chosen]).max())
+                    + 2 * int(hop[chosen].max()))
+
+        def best_for(leader_pool, pool):
+            """The cheapest leader of leader_pool with its k - 1 cheapest followers from pool (both sorted)."""
+            best = None
+            for leader in leader_pool:
+                chosen = pool[pool != leader][:k - 1]
+                if len(chosen) < k - 1:
+                    continue
+                cost = int(leader_tag[leader] + follower_tag[chosen].sum())
+                if best is None or (cost, leader) < best[:2]:
+                    best = (cost, int(leader), chosen)
+            return best
+
+        if deadline is None:                             # ignore the deadline: a lower bound, or the answer
+            order = followers[np.lexsort((followers, follower_tag[followers]))][:k]
+            best = best_for(leaders[:k], order)
+            if best is None:
+                return None, None
+            cost, leader, chosen = best
+            members = tuple(sorted([leader] + [int(i) for i in chosen]))
+            return (cost, leader, members, committee_time(leader, chosen)), None
+
+        # Leaders that fewer than k cheaper leaders beat on run time; followers per region likewise on check time.
+        leader_pool = leaders[_skyband(execution[leaders], k)]
+        pool = []
+        for agents in self.by_region:
+            agents = agents[mask[agents]]
+            if len(agents):
+                agents = agents[np.lexsort((agents, follower_tag[agents]))]
+                pool.append(agents[_skyband(check_ms[agents], k)])
+        pool = np.concatenate(pool)
+        pool = pool[np.lexsort((pool, follower_tag[pool]))]
+        best = None
+        for cap in sorted({int(x) for x in hop[pool]}):
+            near = pool[hop[pool] <= cap]
+            if len(near) < k - 1:
+                continue
+            lower = int(leader_tag[leader_pool].min() + follower_tag[near[:k - 1]].sum())
+            if lower >= bound or (best is not None and lower >= best[0]):
+                continue
+            for leader in leader_pool:
+                room = limit - fixed - int(execution[leader]) - 2 * cap
+                chosen = near[(near != leader) & (2 * hop[near] + check_ms[near] <= room)][:k - 1]
+                if len(chosen) < k - 1:
+                    continue
+                cost = int(leader_tag[leader] + follower_tag[chosen].sum())
+                if cost < bound and (best is None or (cost, int(leader)) < best[:2]):
+                    best = (cost, int(leader), tuple(sorted([int(leader)] + [int(i) for i in chosen])))
+        return (best + (None,) if best else None), None
+
+    def _average_bft(self, lead_region, context, deadline, bound):
+        """BFT led from lead_region, as `_average_cft`. Every member runs and ranks, so one price tag serves all, and
+        the time adds the slowest dispatch-and-run to the slowest ranking: the caps pair a radius with a ranking time."""
+        task, mask, k, limit, base, client, dispatch = (context[x] for x in
+                                                         ("task", "mask", "k", "limit", "base", "client", "dispatch"))
+        run, dispatched, _, _, _, rank, rank_ms = context["arrays"]
+        price, latency, region, regions = self.price, self.latency, self.region, self.regions
+        _, change = self.rates
+        key = run + rank
+        follower_offset = (dispatch + price[:, client] + (6 * k - 5) * price[lead_region]
+                           + self._share(change, 6 * (k - 1) * price[lead_region]))
+        leader_offset = int(dispatch[lead_region] + price[lead_region, client])
+        fixed = base + int(latency[lead_region, client])
+        tops = self._region_top(key, mask, k)
+        if len(tops[lead_region]) == 0:
+            return None, None
+        if deadline is None:
+            relaxed = self._pick(tops, key, k, lead_region, range(regions), follower_offset, leader_offset)
+            if relaxed is None:
+                return None, None
+            return relaxed + (self._latency(task, Mode.BFT, relaxed[2], relaxed[1]),), None
+        radius = latency[lead_region]
+        has = np.array([len(top) > 0 for top in tops])
+        skybands = {}
+
+        def capped(p, time_left):
+            """Per region: the k cheapest agents that rank within p ms and finish running within time_left."""
+            if p not in skybands:
+                bands = []
+                for agents in self.by_region:
+                    agents = agents[mask[agents] & (rank_ms[agents] <= p)]
+                    agents = agents[np.lexsort((agents, key[agents]))]
+                    keep = _skyband(dispatched[agents], k)
+                    bands.append((agents[keep], dispatched[agents][keep]))
+                skybands[p] = bands
+            return [agents[times <= time_left][:k] for agents, times in skybands[p]]
+
+        best = None
+        for cap in sorted({int(x) for x in radius[has]}):
+            near = has & (radius <= cap)
+            allowed = [int(r) for r in np.flatnonzero(near)]
+            lower = self._pick(tops, key, k, lead_region, allowed, follower_offset, leader_offset)
+            if lower is None or lower[0] >= bound or (best is not None and lower[0] >= best[0]):
+                continue
+            members_here = mask & near[region]
+            for p in sorted({int(x) for x in rank_ms[members_here]}):
+                time_left = limit - fixed - 9 * cap - p
+                if time_left < 0:
+                    break
+                found = self._pick(capped(p, time_left), key, k, lead_region, allowed, follower_offset, leader_offset)
+                if found is not None and found[0] < bound and (best is None or found[:2] < best[:2]):
+                    best = found
+        return (best + (None,) if best else None), None
 
     def greedy(self):
         """One committee per task within capacity, as {task_id: (mode, member indices)}, or None.

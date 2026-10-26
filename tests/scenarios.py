@@ -17,6 +17,16 @@ def region_records(names):
     return [{"name": name, "location": at(name)} for name in names]
 
 
+def judged(quotes, seed, top=20):
+    """Every quote with a check and a ranking (the average-case cost model prices them), drawn from a stream of their
+    own so that the builders' other draws are unchanged."""
+    rng = random.Random(f"judgments-{seed}")
+    for quote in quotes:
+        quote.update(check_ms=rng.choice([20, 50]), check_cost=rng.randint(0, max(1, top // 4)),
+                     ranking_ms=rng.choice([20, 50]), ranking_cost=rng.randint(0, max(1, top // 4)))
+    return quotes
+
+
 def random_scenario(scenario, seed, prices=(0, 20)):
     """Six agents over three regions; one to three tasks; random tables, prices, budgets, and deadlines."""
     rng = random.Random(seed)
@@ -44,9 +54,10 @@ def random_scenario(scenario, seed, prices=(0, 20)):
         agent["modes"] = [m for m in ("direct", "cft", "bft") if rng.random() < 0.8] or ["bft"]
         agent["location"] = at(rng.choice(regions))
         agent["skills"] = [] if rng.random() < 0.1 else ["compute"]
-    data["quotes"] = [dict(task_id=t["task_id"], agent_id=a["agent_id"], version=1, compute_cost=rng.randint(*prices),
-                           execution_ms=rng.choice([100, 300]), expires_at="2026-09-28T12:01:00Z")
-                      for t in data["tasks"] for a in data["agents"]]
+    data["quotes"] = judged([dict(task_id=t["task_id"], agent_id=a["agent_id"], version=1,
+                                  compute_cost=rng.randint(*prices), execution_ms=rng.choice([100, 300]),
+                                  expires_at="2026-09-28T12:01:00Z")
+                             for t in data["tasks"] for a in data["agents"]], seed, prices[1])
     return data
 
 
@@ -68,9 +79,10 @@ def large_scenario(scenario, agents=40, tasks=3, f=2, regions=4, seed=1, modes=(
     data["tasks"] = [dict(task, task_id=f"t{i}", fault_tolerance=f, allowed_modes=list(modes), budget=10**6,
                           client_location=center[rng.choice(names)], deadline_at="2026-09-28T12:00:02Z")
                      for i in range(tasks)]
-    data["quotes"] = [dict(task_id=t["task_id"], agent_id=a["agent_id"], version=1, compute_cost=rng.randint(5, 50),
-                           execution_ms=rng.choice([100, 300, 500]), expires_at="2026-09-28T12:01:00Z")
-                      for t in data["tasks"] for a in data["agents"]]
+    data["quotes"] = judged([dict(task_id=t["task_id"], agent_id=a["agent_id"], version=1,
+                                  compute_cost=rng.randint(5, 50), execution_ms=rng.choice([100, 300, 500]),
+                                  expires_at="2026-09-28T12:01:00Z")
+                             for t in data["tasks"] for a in data["agents"]], seed, 50)
     data["config"]["agreement_ms"] = {"cft": {str(f): 50}, "bft": {str(f): 100}}
     return data
 
@@ -96,9 +108,10 @@ def scattered_scenario(scenario, sites=6, agents=30, tasks=3, f=1, seed=1, sprea
     task = data["tasks"][0]
     data["tasks"] = [dict(task, task_id=f"t{i}", fault_tolerance=f, allowed_modes=list(modes), budget=10**6,
                           client_location=near(site()), deadline_at="2026-09-28T12:00:02Z") for i in range(tasks)]
-    data["quotes"] = [dict(task_id=t["task_id"], agent_id=a["agent_id"], version=1, compute_cost=rng.randint(5, 50),
-                           execution_ms=rng.choice([100, 300, 500]), expires_at="2026-09-28T12:01:00Z")
-                      for t in data["tasks"] for a in data["agents"]]
+    data["quotes"] = judged([dict(task_id=t["task_id"], agent_id=a["agent_id"], version=1,
+                                  compute_cost=rng.randint(5, 50), execution_ms=rng.choice([100, 300, 500]),
+                                  expires_at="2026-09-28T12:01:00Z")
+                             for t in data["tasks"] for a in data["agents"]], seed, 50)
     data["config"]["agreement_ms"] = {"cft": {str(f): 50}, "bft": {str(f): 100}}
     return data
 

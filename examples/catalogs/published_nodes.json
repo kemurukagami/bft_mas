@@ -8,8 +8,29 @@
   "seed": 0,
   "notes": [
     "Profiles and prices from published figures; see archive/docs/LATENCY_PROFILES.md for every source.",
-    "GPU-time billing assumes exclusive use of the node per request (share 1); batching would lower it."
+    "GPU-time billing assumes exclusive use of the node per request (share 1); batching would lower it.",
+    "Judgments (a CFT check, a ranking) are quoted from the same profiles, with the lengths under judgments, which are assumptions."
   ],
+  "judgments": {
+    "check": {
+      "template_tokens": 100,
+      "output_tokens": {
+        "kind": "exponential",
+        "mean": 32,
+        "max": 1024
+      }
+    },
+    "ranking": {
+      "template_tokens": 120,
+      "per_candidate_tokens": 8,
+      "output_tokens": {
+        "kind": "exponential",
+        "mean": 128,
+        "max": 384
+      }
+    },
+    "source": "Assumed (DECISIONS DEC-103) until E1 measures them: E1's check prompt asks for one verdict line when the output is right (its limit is 1,024 tokens, for a rejection with a version); its ranking prompt allows brief reasoning before the ranking line (limit 384 tokens); the template lengths are those of E1's prompts, rounded up"
+  },
   "nodes": [
     {
       "name": "llama8b-instruct-h100",

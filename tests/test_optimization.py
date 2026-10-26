@@ -15,8 +15,8 @@ from scenarios import at, random_scenario
 
 
 @pytest.mark.parametrize("name,status,planned,actual", [
-    ("direct", "PLANNED", 15, 15), ("cft_f1", "PLANNED", 49, 49), ("bft_f1", "PLANNED", 90, 78),
-    ("infeasible_capacity", "INFEASIBLE", None, None), ("feasible_capacity", "PLANNED", 114, 102)])
+    ("direct", "PLANNED", 15, 15), ("cft_f1", "PLANNED", 37, 37), ("bft_f1", "PLANNED", 127, 109),
+    ("infeasible_capacity", "INFEASIBLE", None, None), ("feasible_capacity", "PLANNED", 151, 133)])
 def test_acceptance_examples(scenario, name, status, planned, actual):
     result = plan_snapshot(parse_scenario(scenario(name)))
     assert result.planning_status == status, result
@@ -64,6 +64,7 @@ def test_message_price_changes_committee(scenario):
     data["agents"][3]["location"] = at("west")
     for q in data["quotes"]:
         q["compute_cost"] = 1 if q["agent_id"] == "a4" else 10
+        q.update(check_ms=200, check_cost=4)
     data["network"]["links"][1].update(message_price=1)            # east-west as cheap as a local message
     cheap = plan_snapshot(parse_scenario(data)).solver.plan.selected[0]
     assert "a4" in cheap.members

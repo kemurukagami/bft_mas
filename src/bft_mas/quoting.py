@@ -11,13 +11,18 @@ of the price:
 - tokens:    price = prompt tokens x input price + output tokens x output price.
 
 Prices are converted to integer credits with `credit_usd`, rounding up.
+
+A member's judgments (DECISIONS DEC-102, DEC-103) are quoted the same way: a CFT check reads a template, the task,
+and one output, and a ranking reads a template, the task, and every candidate output, each output at the node's mean
+output length for the task's category; each writes a number of tokens drawn from the catalog's distribution for that
+judgment. Their lengths are assumptions until E1 measures them.
 """
 
 from dataclasses import dataclass
 from math import ceil
 
 from bft_mas.simulation.latency import jitter, sample
-from bft_mas.simulation.records import NodeProfile
+from bft_mas.simulation.records import Distribution, NodeProfile
 
 
 @dataclass(frozen=True)
@@ -53,6 +58,15 @@ class Catalog:
     agents: tuple[tuple[str, str], ...]               # agent -> node name
     tasks: tuple[tuple[str, str | None, int | None], ...]    # task -> category, prompt tokens (None: default)
     default_prompt_tokens: int = 0
+    judgments: tuple[tuple[str, "Judgment"], ...] = ()       # "check" and "ranking", when the catalog gives them
+
+
+@dataclass(frozen=True)
+class Judgment:
+    """The extra prompt and the output of a judgment call (a check or a ranking)."""
+    template_tokens: int
+    per_candidate_tokens: int
+    output_tokens: Distribution
 
 
 @dataclass(frozen=True)
@@ -70,12 +84,27 @@ def _percentile(sorted_values, q):
 
 
 def estimate(node: Node, category: str, prompt_tokens: int, catalog: Catalog) -> Estimate:
-    profile = node.profile
-    by_category = dict(profile.output_tokens)
+    by_category = dict(node.profile.output_tokens)
     distribution = by_category.get(category, by_category.get("default"))
+    return _sampled(node, distribution, prompt_tokens, f"quote|{node.profile.name}|{category}", catalog)
+
+
+def judgment_estimate(node: Node, kind: str, category: str, prompt_tokens: int, candidates: int, catalog: Catalog,
+                      run: Estimate) -> tuple[Estimate, int]:
+    """A judgment's estimate and its prompt length: `kind` is "check" (one candidate) or "ranking"; `run` is the
+    node's estimate for the task itself, whose mean output length stands for each candidate's."""
+    judgment = dict(catalog.judgments)[kind]
+    prompt = (judgment.template_tokens + candidates * judgment.per_candidate_tokens + prompt_tokens
+              + round(candidates * run.mean_tokens))
+    label = f"quote|{node.profile.name}|{kind}|{category}|{candidates}"
+    return _sampled(node, judgment.output_tokens, prompt, label, catalog), prompt
+
+
+def _sampled(node: Node, distribution, prompt_tokens: int, base: str, catalog: Catalog) -> Estimate:
+    profile = node.profile
     times, counts = [], []
     for i in range(catalog.samples):
-        label = f"quote|{profile.name}|{category}|{i}"
+        label = f"{base}|{i}"
         tokens = max(1, int(sample(distribution, catalog.seed, label + "|tokens") + 0.5))
         ms = (profile.ttft_ms + profile.prefill_ms_per_1k_tokens * prompt_tokens / 1000 + tokens * profile.tpot_ms) \
             * jitter(profile.jitter_sigma, catalog.seed, label + "|jitter")

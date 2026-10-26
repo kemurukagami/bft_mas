@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -8,13 +9,14 @@ import pytest
 from bft_mas.interfaces.cli import main
 
 ROOT = Path(__file__).resolve().parents[1]
+SOURCE = {**os.environ, "PYTHONPATH": str(ROOT / "src")}     # the command runs this tree's package, not another install
 
 
 @pytest.mark.parametrize("name,code,status", [("direct", 0, "PLANNED"), ("cft_f1", 0, "PLANNED"),
                                              ("bft_f1", 0, "PLANNED"), ("infeasible_capacity", 3, "INFEASIBLE")])
 def test_cli_json(name, code, status):
     result = subprocess.run([sys.executable, "-m", "bft_mas", "plan", str(ROOT / "examples" / f"{name}.json")],
-                            capture_output=True, text=True)
+                            capture_output=True, text=True, env=SOURCE)
     assert result.returncode == code, result.stderr
     artifact = json.loads(result.stdout)
     assert artifact["planning_status"] == status
@@ -61,7 +63,7 @@ def test_search_override(capsys):
     assert (artifact["planning_status"], artifact["reason"]) == ("PLANNED", "BOUNDED_SEARCH")
     assert artifact["generation"]["status"] == "BOUNDED"
     assert not artifact["generation"]["candidate_search_complete"]
-    assert artifact["solver"]["plan"]["objective"]["planned_cost"] == 114
+    assert artifact["solver"]["plan"]["objective"]["planned_cost"] == 151
     assert main(["plan", str(source), "--search", "bounded"]) == 0
     assert json.loads(capsys.readouterr().out)["snapshot"]["config"]["search"] == "bounded"
     source = ROOT / "examples" / "infeasible_capacity.json"

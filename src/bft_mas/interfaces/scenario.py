@@ -7,9 +7,11 @@ import json
 import re
 
 from bft_mas.domain import (
-    COST_MODELS, AgentSpec, Config, ExecutionQuote, InputError, Link, Location, Mode, Network,
+    COST_MODELS, PROTOCOLS_AVERAGE, AgentSpec, Config, ExecutionQuote, InputError, Link, Location, Mode, Network,
     PlanningSnapshot, Region, TaskSpec,
 )
+
+JUDGMENTS = (("check_ms", "check_cost"), ("ranking_ms", "ranking_cost"))
 from bft_mas.estimators.geography import nearest_region
 
 
@@ -173,7 +175,7 @@ def parse_scenario(data) -> PlanningSnapshot:
     net = network(data["network"])
     c = record(data["config"], "config", ("credit_unit", "setup_ms", "agreement_ms", "bound_provenance"),
                ("heartbeat_max_age_ms", "generation_limit", "solver_time_limit_ms", "seed", "accept_feasible", "search",
-                "cost_model"))
+                "cost_model", "amendment_permille", "leader_change_permille"))
     provenance = string(c["bound_provenance"], "config.bound_provenance")
     if provenance not in {"assumed", "measured", "guaranteed"}:
         raise InputError("config.bound_provenance", "expected assumed, measured, or guaranteed")
@@ -182,7 +184,12 @@ def parse_scenario(data) -> PlanningSnapshot:
         raise InputError("config.search", "expected auto, exact, or bounded")
     cost_model = c.get("cost_model", COST_MODELS[0])
     if cost_model not in COST_MODELS:
-        raise InputError("config.cost_model", f"expected {' or '.join(COST_MODELS)}")
+        raise InputError("config.cost_model", f"expected {', '.join(COST_MODELS)}")
+    rates = {}
+    for name in ("amendment_permille", "leader_change_permille"):
+        rates[name] = integer(c.get(name, 0), f"config.{name}", 0, 1000)
+        if rates[name] and cost_model != PROTOCOLS_AVERAGE:
+            raise InputError(f"config.{name}", f"only used with cost_model {PROTOCOLS_AVERAGE}")
     config = Config(
         string(c["credit_unit"], "config.credit_unit"), integer(c["setup_ms"], "config.setup_ms"),
         agreement_table(c["agreement_ms"], "config.agreement_ms"), provenance,
@@ -191,6 +198,7 @@ def parse_scenario(data) -> PlanningSnapshot:
         integer(c.get("solver_time_limit_ms", 30000), "config.solver_time_limit_ms"),
         integer(c.get("seed", 0), "config.seed", 0, 2147483647),
         boolean(c.get("accept_feasible", False), "config.accept_feasible"), search, cost_model,
+        rates["amendment_permille"], rates["leader_change_permille"],
     )
     agreement = {m: dict(by_f) for m, by_f in config.agreement_ms}
     agents = []
@@ -246,17 +254,39 @@ def parse_scenario(data) -> PlanningSnapshot:
     unique(tasks, lambda t: t.task_id, "tasks")
     agent_ids = {a.agent_id for a in agents}
     task_ids = {t.task_id for t in tasks}
+    needs = {}                                   # the judgments a task's committees use under the average model
+    for t in tasks:
+        needs[t.task_id] = []
+        if cost_model == PROTOCOLS_AVERAGE:
+            if Mode.CFT in t.allowed_modes and t.fault_tolerance:
+                needs[t.task_id].append(JUDGMENTS[0])
+            if Mode.BFT in t.allowed_modes or (Mode.CFT in t.allowed_modes and t.fault_tolerance
+                                               and rates["amendment_permille"]):
+                needs[t.task_id].append(JUDGMENTS[1])
     quotes = []
     for i, quote in enumerate(array(data["quotes"], "quotes")):
         path = f"quotes[{i}]"
-        record(quote, path, ("task_id", "agent_id", "version", "compute_cost", "execution_ms", "expires_at"))
+        record(quote, path, ("task_id", "agent_id", "version", "compute_cost", "execution_ms", "expires_at"),
+               tuple(name for pair in JUDGMENTS for name in pair))
+        for pair in JUDGMENTS:                   # a judgment's time and price come together
+            if (pair[0] in quote) != (pair[1] in quote):
+                raise InputError(path, f"{pair[0]} and {pair[1]} go together")
+        judged = {name: integer(quote[name], f"{path}.{name}") if name in quote else None
+                  for pair in JUDGMENTS for name in pair}
+        raw = quote
         quote = ExecutionQuote(
-            string(quote["task_id"], path + ".task_id"), string(quote["agent_id"], path + ".agent_id"),
-            integer(quote["version"], path + ".version", 1), integer(quote["compute_cost"], path + ".compute_cost"),
-            integer(quote["execution_ms"], path + ".execution_ms"), timestamp(quote["expires_at"], path + ".expires_at"),
+            string(raw["task_id"], path + ".task_id"), string(raw["agent_id"], path + ".agent_id"),
+            integer(raw["version"], path + ".version", 1), integer(raw["compute_cost"], path + ".compute_cost"),
+            integer(raw["execution_ms"], path + ".execution_ms"), timestamp(raw["expires_at"], path + ".expires_at"),
+            **judged,
         )
         if quote.task_id not in task_ids or quote.agent_id not in agent_ids:
             raise InputError(path, "unknown task or agent reference")
+        if needs[quote.task_id]:                 # the judgments a committee's average path uses (DEC-103)
+            missing = [name for pair in needs[quote.task_id] for name in pair if name not in raw]
+            if missing:
+                raise InputError(path, f"missing fields: {', '.join(missing)} (cost_model {PROTOCOLS_AVERAGE} prices "
+                                       f"the checks and rankings of task {quote.task_id}'s committees)")
         quotes.append(quote)
     unique(quotes, lambda v: (v.task_id, v.agent_id), "quotes")
     return PlanningSnapshot(

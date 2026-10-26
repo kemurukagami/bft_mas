@@ -39,6 +39,8 @@ def test_tasks_are_resolved_in_task_order(scenario):
 def test_mode_order_breaks_ties_at_zero_fault_tolerance(scenario):
     data = identical_agents(scenario)
     data["tasks"][0]["allowed_modes"] = ["direct", "cft", "bft"]     # equal cost in every mode
+    for quote in data["quotes"]:                                     # a lone BFT member's ranking, here free
+        quote.update(ranking_ms=0, ranking_cost=0)
     candidate, = plan_snapshot(parse_scenario(data)).solver.plan.selected
     assert (candidate.mode, candidate.members) == ("bft", ("a1",))   # modes are ordered by name
 

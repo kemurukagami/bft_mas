@@ -7,7 +7,8 @@ from collections import Counter
 
 from bft_mas.candidates import candidate_id
 from bft_mas.domain import (
-    AssignmentPlan, Candidate, Mode, PlanningSnapshot, ValidationReport, committee_size, objective,
+    PROTOCOLS_AVERAGE, PROTOCOLS_WORST, AssignmentPlan, Candidate, Mode, PlanningSnapshot, ValidationReport,
+    committee_size, objective,
 )
 from bft_mas.estimators.geography import nearest_region
 from bft_mas.policies import eligibility_reason, remaining_microseconds
@@ -43,8 +44,20 @@ def _result_messages(mode, members, leader):
     return [(member, CLIENT) for member in members] if mode == Mode.BFT else [(leader, CLIENT)]
 
 
+def _all_to_all(members):
+    return [(a, b) for a in members for b in members if a != b]
+
+
+def _amendment_messages(members, leader):
+    """An amendment round in which every follower rejects: each sends its version to every other member, then the
+    leader's ranking requests and the rankings."""
+    followers = [m for m in members if m != leader]
+    return ([(a, b) for a in followers for b in members if b != a]
+            + [(leader, b) for b in followers] + [(b, leader) for b in followers])
+
+
 def _protocol_messages(mode, members, leader):
-    """`protocols-v1`, the normal case between members: propose, amend, rate's ballot, verdict, store,
+    """The protocols' normal case between members: propose, amend, rate's ballot, verdict, store,
     acknowledgement and decided notice per follower; rank, then agree's outputs, rankings, pre-prepare, prepares
     and commits."""
     followers = [m for m in members if m != leader]
@@ -53,6 +66,83 @@ def _protocol_messages(mode, members, leader):
     everyone = [(a, b) for a in members for b in members if a != b]
     return (everyone + [(b, leader) for b in followers] + [(leader, b) for b in followers]
             + [(b, x) for b in followers for x in members if x != b] + everyone)
+
+
+def _average(snapshot, task, candidate, members, leader, selected_quotes, price, delay, orchestration, processing_ms):
+    """`protocols-average-v1` (DEC-102, DEC-103), rebuilt from message lists. Exact cost: every message on its own
+    link. Budgeted cost: a message between two followers goes through the leader, the sender paying its leg to the
+    leader and the receiver the leg from it; a message to or from the leader is the follower's. Each member's share of
+    a rate's extra work is rounded up on its own; the exact extra once in total."""
+    quote = {q.agent_id: q for q in selected_quotes}
+    followers = [m for m in members if m != leader]
+    n = len(members)
+    amend, change = ((snapshot.config.amendment_permille, snapshot.config.leader_change_permille) if followers
+                     else (0, 0))                 # a single member neither amends nor hands over
+
+    def shares(messages):
+        owed = Counter()
+        for src, dst in messages:
+            if src == leader:
+                owed[dst] += price([(leader, dst)])
+            elif dst == leader:
+                owed[src] += price([(src, leader)])
+            else:
+                owed[src] += price([(src, leader)])
+                owed[dst] += price([(leader, dst)])
+        return owed
+
+    def expected(rate, amount):
+        return -(-rate * amount // 1000)
+
+    normal = _protocol_messages(candidate.mode, members, leader)
+    exact = price(normal)
+    if candidate.mode == Mode.CFT:
+        compute = quote[leader].compute_cost + sum(quote[m].check_cost for m in followers)
+        result = price([(leader, CLIENT)])
+        planned = sum(shares(normal).values())
+        if amend:
+            round_ = _amendment_messages(members, leader)
+            owed = shares(round_)
+            planned += expected(amend, quote[leader].ranking_cost) + sum(
+                expected(amend, owed[m] + quote[m].ranking_cost) for m in followers)
+            exact += expected(amend, price(round_) + sum(quote[m].ranking_cost for m in members))
+        if change:
+            again = [(b, leader) for b in followers] + normal            # takeover requests, one more pass
+            owed = shares(again)
+            planned += expected(change, quote[leader].compute_cost + result) + sum(
+                expected(change, owed[m] + quote[m].check_cost) for m in followers)
+            exact += expected(change, price(again) + quote[leader].compute_cost + result
+                              + sum(quote[m].check_cost for m in followers))
+        radius = max((delay(leader, m) for m in followers), default=0)
+        # dispatch to the leader, its run, the ballot and each check and verdict, the store and acknowledgements, the answer
+        network_ms = (delay(ORCHESTRATOR, leader) + quote[leader].execution_ms
+                      + max((delay(leader, m) + quote[m].check_ms + delay(m, leader) for m in followers), default=0)
+                      + 2 * radius + delay(leader, CLIENT))
+    else:
+        compute = sum(quote[m].compute_cost + quote[m].ranking_cost for m in members)
+        result = price(_result_messages(Mode.BFT, members, leader))
+        planned = sum(shares(normal).values())
+        if change:
+            view_change = _all_to_all(members) * 3        # view changes, then the new view's prepares and commits
+            owed = shares(view_change)
+            planned += sum(expected(change, owed[m]) for m in followers)
+            exact += expected(change, price(view_change))
+        radius = max((delay(leader, m) for m in followers), default=0)
+        pair = 2 * radius                                 # any two members, through the primary
+        network_ms = (max(delay(ORCHESTRATOR, m) + quote[m].execution_ms for m in members)
+                      + pair                                                      # outputs
+                      + max(quote[m].ranking_ms for m in members)                 # rankings
+                      + radius + radius                                           # to the primary, pre-prepare
+                      + pair + pair                                               # prepares, commits
+                      + delay(leader, CLIENT) + radius)                           # replies, through the primary
+    total = compute + orchestration + planned + result
+    return Candidate(
+        candidate_id(snapshot.snapshot_id, task.task_id, members, candidate.mode, task.fault_tolerance),
+        task.task_id, members, candidate.mode, task.fault_tolerance, leader, compute, orchestration, planned, result,
+        orchestration + planned + result, total, exact, compute + orchestration + exact + result,
+        snapshot.config.setup_ms + processing_ms + network_ms,
+        tuple((q.task_id, q.agent_id, q.version) for q in selected_quotes),
+    )
 
 
 def validate_plan(plan: AssignmentPlan, snapshot: PlanningSnapshot) -> ValidationReport:
@@ -130,8 +220,17 @@ def validate_plan(plan: AssignmentPlan, snapshot: PlanningSnapshot) -> Validatio
         remaining = remaining_microseconds(task, snapshot)
         options = []    # (planned total, leader, rebuilt candidate) for every leader that qualifies
         any_in_budget = any_in_time = False
-        protocols = snapshot.config.cost_model == "protocols-v1" and candidate.mode != Mode.DIRECT
+        protocols = snapshot.config.cost_model == PROTOCOLS_WORST and candidate.mode != Mode.DIRECT
+        average = snapshot.config.cost_model == PROTOCOLS_AVERAGE and candidate.mode != Mode.DIRECT
         for leader in (members[:1] if candidate.mode == Mode.DIRECT else members):
+            if average:
+                built = _average(snapshot, task, candidate, members, leader, selected_quotes, price, delay,
+                                 orchestration, agreement_ms[candidate.mode][task.fault_tolerance])
+                any_in_budget |= built.total_cost <= task.budget
+                any_in_time |= built.latency_ms * 1000 <= remaining
+                if built.total_cost <= task.budget and built.latency_ms * 1000 <= remaining:
+                    options.append((built.total_cost, leader, built))
+                continue
             actual_agreement = price((_protocol_messages if protocols else _agreement_messages)(
                 candidate.mode, members, leader))
             radius = max((delay(leader, m) for m in members if m != leader), default=0)

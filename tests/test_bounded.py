@@ -51,7 +51,7 @@ def test_auto_uses_enumeration_up_to_the_limit_and_the_bounded_search_beyond(sce
     result = plan_snapshot(parse_scenario(data))
     assert result.generation.status == "BOUNDED" and result.generation.estimated_groups == 10
     assert (result.planning_status, result.reason, result.accepted) == ("PLANNED", "BOUNDED_SEARCH", True)
-    assert result.solver.plan.objective.planned_cost == 114
+    assert result.solver.plan.objective.planned_cost == 151
     data["config"]["search"] = "exact"
     assert plan_snapshot(parse_scenario(data)).planning_status == "GENERATION_LIMIT"
 

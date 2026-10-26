@@ -84,6 +84,12 @@ class ExecutionQuote:
     compute_cost: int
     execution_ms: int
     expires_at: datetime
+    # A member's judgments (DEC-102): checking a CFT leader's output, and ranking outputs. Optional, and left out of
+    # the identity when absent; the average-case cost model requires them where a committee's path uses them.
+    check_ms: int | None = field(default=None, metadata={"omit": None})
+    check_cost: int | None = field(default=None, metadata={"omit": None})
+    ranking_ms: int | None = field(default=None, metadata={"omit": None})
+    ranking_cost: int | None = field(default=None, metadata={"omit": None})
 
 
 @dataclass(frozen=True)
@@ -121,9 +127,14 @@ class Config:
     seed: int
     accept_feasible: bool
     search: str = "auto"     # "exact", "bounded", or "auto": exact up to generation_limit, bounded beyond
-    # How committees are priced (DEC-99): "textbook-v1" (Paxos and PBFT, normal case) or "protocols-v1" (DESIGN
-    # 9.8 and 9.7, worst case). Left out of the identity at its default, so older scenarios keep their IDs.
-    cost_model: str = field(default="textbook-v1", metadata={"omit_default": True})
+    # How committees are priced (DEC-102, DEC-103): the protocols as built, propose, amend, rate and rank, then agree,
+    # in their average case (the default) or their worst case; or the legacy Paxos and PBFT prices. Only the legacy
+    # model is left out of the identity, so scenarios that name it keep the IDs they had before.
+    cost_model: str = field(default="protocols-average-v1", metadata={"omit": "textbook-v1"})
+    # Per mille: how often a CFT committee's leader output is rejected (the amendment round runs), and how often a
+    # committee changes leader once. Average model only; they change the expected cost, not the deadline check.
+    amendment_permille: int = field(default=0, metadata={"omit": 0})
+    leader_change_permille: int = field(default=0, metadata={"omit": 0})
 
 
 @dataclass(frozen=True)
@@ -226,7 +237,11 @@ class SolveResult:
 
 
 _FIELD_NAMES: dict[type, tuple[tuple[str, bool, Any], ...]] = {}
-COST_MODELS = ("textbook-v1", "protocols-v1")
+PROTOCOLS_AVERAGE = "protocols-average-v1"     # the default: the protocols' fault-free path, plus rates (DEC-102)
+PROTOCOLS_WORST = "protocols-worst-v1"         # the protocols' worst case (DEC-99, renamed by DEC-103)
+TEXTBOOK = "textbook-v1"                       # legacy: Paxos and PBFT, normal case (superseded by DEC-102)
+COST_MODELS = (PROTOCOLS_AVERAGE, PROTOCOLS_WORST, TEXTBOOK)
+_KEEP = object()
 
 
 def to_data(value: Any) -> Any:
@@ -235,11 +250,11 @@ def to_data(value: Any) -> Any:
         return value
     if is_dataclass(value):
         names = _FIELD_NAMES.get(kind)
-        if names is None:              # a field marked omit_default is left out while it has its default
-            names = _FIELD_NAMES[kind] = tuple((f.name, bool(f.metadata.get("omit_default")), f.default)
+        if names is None:              # a field marked "omit" is left out while it has that value
+            names = _FIELD_NAMES[kind] = tuple((f.name, "omit" in f.metadata, f.metadata.get("omit", _KEEP))
                                                for f in fields(value))
-        return {name: to_data(getattr(value, name)) for name, omit, default in names
-                if not (omit and getattr(value, name) == default)}
+        return {name: to_data(getattr(value, name)) for name, omit, left_out in names
+                if not (omit and getattr(value, name) == left_out)}
     if isinstance(value, datetime):
         return value.isoformat().replace("+00:00", "Z")
     if isinstance(value, (set, frozenset)):
