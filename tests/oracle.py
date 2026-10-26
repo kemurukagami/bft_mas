@@ -42,8 +42,81 @@ def messages(mode, members, leader):
     return out
 
 
+def protocol_messages(mode, members, leader):
+    """(phase, source, destination) of the chosen protocols' normal case (DESIGN 9.8, 9.7)."""
+    out = [("orchestration", "client", "orchestrator"), ("orchestration", "orchestrator", "client")]
+    for member in members:
+        out += [("orchestration", "orchestrator", member), ("orchestration", member, "orchestrator")]
+    followers = [m for m in members if m != leader]
+    if mode == Mode.CFT:
+        for follower in followers:
+            for kind in ("ballot", "verdict", "store", "ack", "decided"):
+                src, dst = (follower, leader) if kind in ("verdict", "ack") else (leader, follower)
+                out.append(("agreement", src, dst))
+        out.append(("result", leader, "client"))
+        return out
+    for a in members:                                   # outputs, every member to every other
+        out += [("agreement", a, b) for b in members if b != a]
+    out += [("agreement", b, leader) for b in followers]       # rankings to the primary
+    out += [("agreement", leader, b) for b in followers]       # pre-prepare
+    for b in followers:                                 # prepares
+        out += [("agreement", b, x) for x in members if x != b]
+    for a in members:                                   # commits
+        out += [("agreement", a, b) for b in members if b != a]
+    out += [("result", m, "client") for m in members]
+    return out
+
+
+def protocol_committee(snapshot, task, mode, members, leader):
+    """`protocols-v1` (DEC-99): the normal case exactly, from message lists; the planned worst case from DESIGN
+    9.8 and 9.7, with checks and rankings priced as runs and the latency bound of DEC-99."""
+    price, latency = tables(snapshot)
+    agent_region = {a.agent_id: a.region for a in snapshot.agents}
+    quotes = {(q.task_id, q.agent_id): q for q in snapshot.quotes}
+
+    def region(endpoint):
+        return {"client": task.client_region, "orchestrator": snapshot.network.orchestrator_region}.get(
+            endpoint) or agent_region[endpoint]
+
+    phase = Counter()
+    for name, src, dst in protocol_messages(mode, members, leader):
+        phase[name] += price[region(src), region(dst)]
+    n, f = len(members), task.fault_tolerance
+    w = {m: quotes[task.task_id, m].compute_cost for m in members}
+    e = {m: quotes[task.task_id, m].execution_ms for m in members}
+    h = sum(price[region(leader), region(m)] for m in members if m != leader)
+    r = max((latency[region(leader), region(m)] for m in members if m != leader), default=0)
+    lo, lc, big_e = latency[region("orchestrator"), region(leader)], latency[region(leader), region("client")], max(e.values())
+    processing = dict(dict(snapshot.config.agreement_ms)[mode])[f]
+    if mode == Mode.CFT:
+        compute = w[leader] + sum(w[m] for m in members if m != leader)       # a run, then checks
+        a = 7 * n + 7 * f - 7 + 2 * (f + 1) * (n - 1)
+        total = (sum(w[m] + (f + 1) * (w[m] + w[m]) + 2 * price[region("orchestrator"), region(m)] for m in members)
+                 + 2 * price[region("client"), region("orchestrator")] + (f + 1) * price[region(leader), region("client")]
+                 + a * h)
+        d = 2 * r
+        view = (big_e + 2 * d) + (big_e + 2 * d) + (big_e + 2 * d) + 2 * d + 2 * d
+        network = (lo + r) + (f + 1) * view + (lc + r)
+    else:
+        compute = sum(w[m] + w[m] for m in members)                          # a run and a ranking each
+        total = (compute + phase["orchestration"] + phase["result"] + (7 + 6 * f) * (n - 1) * h)
+        d, lp = 2 * r, r
+        out_wait = big_e + d
+        rank_wait = (lo + r) + big_e + d + big_e + lp
+        theta = rank_wait + 2 * lp + 2 * d
+        network = (lo + r) + max(out_wait, big_e + d) + big_e + max(rank_wait + 2 * lp + 2 * d,
+                                                                   theta * (2 ** f - 1) + 4 * d) + (lc + r)
+    agreement = total - compute - phase["orchestration"] - phase["result"]
+    return dict(compute=compute, orchestration=phase["orchestration"], agreement=agreement, result=phase["result"],
+                actual_agreement=phase["agreement"], total=total,
+                actual_total=compute + phase["orchestration"] + phase["agreement"] + phase["result"],
+                latency=snapshot.config.setup_ms + network + processing)
+
+
 def committee(snapshot, task, mode, members, leader):
     """Cost phases, actual cost, and latency of one committee with a designated leader."""
+    if snapshot.config.cost_model == "protocols-v1" and mode != Mode.DIRECT:
+        return protocol_committee(snapshot, task, mode, members, leader)
     price, latency = tables(snapshot)
     agent_region = {a.agent_id: a.region for a in snapshot.agents}
     quotes = {(q.task_id, q.agent_id): q for q in snapshot.quotes}

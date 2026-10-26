@@ -7,7 +7,7 @@ import json
 import re
 
 from bft_mas.domain import (
-    AgentSpec, Config, ExecutionQuote, InputError, Link, Location, Mode, Network,
+    COST_MODELS, AgentSpec, Config, ExecutionQuote, InputError, Link, Location, Mode, Network,
     PlanningSnapshot, Region, TaskSpec,
 )
 from bft_mas.estimators.geography import nearest_region
@@ -172,13 +172,17 @@ def parse_scenario(data) -> PlanningSnapshot:
     skills = strings(data["skills"], "skills")
     net = network(data["network"])
     c = record(data["config"], "config", ("credit_unit", "setup_ms", "agreement_ms", "bound_provenance"),
-               ("heartbeat_max_age_ms", "generation_limit", "solver_time_limit_ms", "seed", "accept_feasible", "search"))
+               ("heartbeat_max_age_ms", "generation_limit", "solver_time_limit_ms", "seed", "accept_feasible", "search",
+                "cost_model"))
     provenance = string(c["bound_provenance"], "config.bound_provenance")
     if provenance not in {"assumed", "measured", "guaranteed"}:
         raise InputError("config.bound_provenance", "expected assumed, measured, or guaranteed")
     search = c.get("search", "auto")
     if search not in ("auto", "exact", "bounded"):
         raise InputError("config.search", "expected auto, exact, or bounded")
+    cost_model = c.get("cost_model", COST_MODELS[0])
+    if cost_model not in COST_MODELS:
+        raise InputError("config.cost_model", f"expected {' or '.join(COST_MODELS)}")
     config = Config(
         string(c["credit_unit"], "config.credit_unit"), integer(c["setup_ms"], "config.setup_ms"),
         agreement_table(c["agreement_ms"], "config.agreement_ms"), provenance,
@@ -186,7 +190,7 @@ def parse_scenario(data) -> PlanningSnapshot:
         integer(c.get("generation_limit", 100000), "config.generation_limit", 1),
         integer(c.get("solver_time_limit_ms", 30000), "config.solver_time_limit_ms"),
         integer(c.get("seed", 0), "config.seed", 0, 2147483647),
-        boolean(c.get("accept_feasible", False), "config.accept_feasible"), search,
+        boolean(c.get("accept_feasible", False), "config.accept_feasible"), search, cost_model,
     )
     agreement = {m: dict(by_f) for m, by_f in config.agreement_ms}
     agents = []

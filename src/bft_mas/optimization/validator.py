@@ -43,6 +43,18 @@ def _result_messages(mode, members, leader):
     return [(member, CLIENT) for member in members] if mode == Mode.BFT else [(leader, CLIENT)]
 
 
+def _protocol_messages(mode, members, leader):
+    """`protocols-v1`, the normal case between members: propose, amend, rate's ballot, verdict, store,
+    acknowledgement and decided notice per follower; rank, then agree's outputs, rankings, pre-prepare, prepares
+    and commits."""
+    followers = [m for m in members if m != leader]
+    if mode == Mode.CFT:
+        return [pair for f in followers for pair in ((leader, f), (f, leader), (leader, f), (f, leader), (leader, f))]
+    everyone = [(a, b) for a in members for b in members if a != b]
+    return (everyone + [(b, leader) for b in followers] + [(leader, b) for b in followers]
+            + [(b, x) for b in followers for x in members if x != b] + everyone)
+
+
 def validate_plan(plan: AssignmentPlan, snapshot: PlanningSnapshot) -> ValidationReport:
     errors = []
     snapshot_id = snapshot.snapshot_id
@@ -118,9 +130,48 @@ def validate_plan(plan: AssignmentPlan, snapshot: PlanningSnapshot) -> Validatio
         remaining = remaining_microseconds(task, snapshot)
         options = []    # (planned total, leader, rebuilt candidate) for every leader that qualifies
         any_in_budget = any_in_time = False
+        protocols = snapshot.config.cost_model == "protocols-v1" and candidate.mode != Mode.DIRECT
         for leader in (members[:1] if candidate.mode == Mode.DIRECT else members):
-            actual_agreement = price(_agreement_messages(candidate.mode, members, leader))
+            actual_agreement = price((_protocol_messages if protocols else _agreement_messages)(
+                candidate.mode, members, leader))
             radius = max((delay(leader, m) for m in members if m != leader), default=0)
+            if protocols:
+                n, f = len(members), task.fault_tolerance
+                links_to_leader = price((leader, m) for m in members if m != leader)
+                longest = max(q.execution_ms for q in selected_quotes)
+                # worst-case compute: f + 1 runs, checks and rankings, priced as runs (DEC-99)
+                if candidate.mode == Mode.CFT:
+                    worst = (compute * (2 * f + 3) + orchestration + (f + 1) * price([(leader, CLIENT)])
+                             + (9 * n + 5 * f - 9 + 2 * f * n) * links_to_leader)
+                    view_ms = 3 * longest + 20 * radius
+                    network_ms = delay(ORCHESTRATOR, leader) + delay(leader, CLIENT) + 2 * radius + (f + 1) * view_ms
+                    normal_compute = compute
+                else:
+                    normal_compute = 2 * compute
+                    worst = (normal_compute + orchestration + price(_result_messages(Mode.BFT, members, leader))
+                             + (6 * f + 7) * (n - 1) * links_to_leader)
+                    out = delay(ORCHESTRATOR, leader) + radius
+                    rankings_due = out + 2 * longest + 3 * radius
+                    view_timer = rankings_due + 6 * radius
+                    network_ms = (out + longest + 2 * radius + longest
+                                  + max(rankings_due + 6 * radius, (2 ** f - 1) * view_timer + 8 * radius)
+                                  + delay(leader, CLIENT) + radius)
+                result = price(_result_messages(candidate.mode, members, leader))
+                agreement = worst - normal_compute - orchestration - result
+                total = worst
+                communication = orchestration + agreement + result
+                latency = snapshot.config.setup_ms + agreement_ms[candidate.mode][task.fault_tolerance] + network_ms
+                any_in_budget |= total <= task.budget
+                any_in_time |= latency * 1000 <= remaining
+                if total <= task.budget and latency * 1000 <= remaining:
+                    options.append((total, leader, Candidate(
+                        candidate_id(snapshot_id, task.task_id, members, candidate.mode, task.fault_tolerance),
+                        task.task_id, members, candidate.mode, task.fault_tolerance, leader, normal_compute,
+                        orchestration, agreement, result, communication, total, actual_agreement,
+                        normal_compute + orchestration + actual_agreement + result, latency,
+                        tuple((q.task_id, q.agent_id, q.version) for q in selected_quotes),
+                    )))
+                continue
             if candidate.mode == Mode.BFT:
                 # planned: the primary-centric upper bound on the all-to-all phases
                 agreement = 4 * (len(members) - 1) * price((leader, m) for m in members if m != leader)

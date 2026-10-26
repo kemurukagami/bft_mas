@@ -7,6 +7,11 @@ cheapest members across regions. When the deadline binds, the latency caps are e
 
 `Search.greedy` builds one batch plan; the candidate pool for a task is its best committee
 per mode and leader region plus the greedy plan's committee.
+
+Under the cost model `protocols-v1` (DEC-99) the same holds with other price tags: a member's tag is its run
+price times the model calls the worst case budgets, plus its own messages, plus an offset per region for its
+link to the leader; and the latency bound depends only on the leader's radius and the longest run, so the caps
+are the radius values, each with the longest run that still fits.
 """
 
 import bisect
@@ -14,8 +19,28 @@ import bisect
 import numpy as np
 
 from bft_mas.domain import Mode, PlanningSnapshot, TaskSpec, committee_size
-from bft_mas.estimators import PAXOS_HOPS, PAXOS_MESSAGES_PER_FOLLOWER, PBFT_HOPS
+from bft_mas.estimators import PAXOS_HOPS, PAXOS_MESSAGES_PER_FOLLOWER, PBFT_HOPS, PROTOCOLS_V1
 from bft_mas.policies import remaining_microseconds
+
+
+def protocol_network_ms(mode: Mode, f: int, to_orchestrator: int, to_client: int, radius: int, longest: int) -> int:
+    """`protocols-v1`: the latency bound beyond setup and processing (DEC-99), from the leader's links to the
+    orchestrator and the client, its radius, and the longest run (checks and rankings take as long)."""
+    pair = 2 * radius
+    dispatch, reply = to_orchestrator + radius, to_client + radius
+    if mode == Mode.CFT:
+        return dispatch + (f + 1) * (3 * longest + 10 * pair) + reply
+    ranking_wait = dispatch + 2 * longest + pair + radius
+    timeout = ranking_wait + 2 * radius + 2 * pair
+    tail = max(ranking_wait + 2 * radius + 2 * pair, timeout * (2 ** f - 1) + 4 * pair)
+    return dispatch + (longest + pair) + longest + tail + reply
+
+
+def protocol_longest_run(mode: Mode, f: int, to_orchestrator: int, to_client: int, radius: int, room: int) -> int:
+    """The longest run that keeps `protocol_network_ms` within `room` ms (-1 if none): the bound is linear in it."""
+    zero = protocol_network_ms(mode, f, to_orchestrator, to_client, radius, 0)
+    slope = protocol_network_ms(mode, f, to_orchestrator, to_client, radius, 1) - zero
+    return (room - zero) // slope if room >= zero else -1
 
 
 def _skyband(times, k):
@@ -58,6 +83,7 @@ class Search:
         self.orchestrator = regions[snapshot.network.orchestrator_region]
         self.slots = np.array([a.available_slots for a in snapshot.agents], dtype=np.int64)
         self.agreement = {mode: dict(by_f) for mode, by_f in snapshot.config.agreement_ms}
+        self.protocols = snapshot.config.cost_model == PROTOCOLS_V1
         self.tasks = {}
         for task in snapshot.tasks:
             compute = np.zeros(len(self.ids), dtype=np.int64)
@@ -72,14 +98,18 @@ class Search:
                     compute[i], execution[i] = quote.compute_cost, quote.execution_ms
             # dispatched: when each member would finish executing, after its dispatch arrives
             dispatched = self.latency[self.orchestrator, self.region] + execution
-            self.tasks[task.task_id] = (regions[task.client_region], compute, dispatched, masks)
+            self.tasks[task.task_id] = (regions[task.client_region], compute, dispatched, masks, execution)
 
     def _latency(self, task: TaskSpec, mode: Mode, members, leader: int) -> int:
-        client, _, dispatched, _ = self.tasks[task.task_id]
+        client, _, dispatched, _, execution = self.tasks[task.task_id]
         members = np.asarray(members)
         followers = members[members != leader]
         lead = self.region[leader]
         radius = int(self.latency[lead, self.region[followers]].max()) if len(followers) else 0
+        if self.protocols and mode != Mode.DIRECT:
+            return (self.snapshot.config.setup_ms + self.agreement[mode][task.fault_tolerance]
+                    + protocol_network_ms(mode, task.fault_tolerance, int(self.latency[self.orchestrator, lead]),
+                                          int(self.latency[lead, client]), radius, int(execution[members].max())))
         if mode == Mode.BFT:
             network = PBFT_HOPS * radius + int(self.latency[self.region[members], client].max())
         else:
@@ -128,8 +158,13 @@ class Search:
     def best_committees(self, task: TaskSpec, mode: Mode, usable=None, best_only=False):
         """Cheapest committee within budget and deadline for each leader region, as
         (planned total cost, leader index, member indices). With best_only, only the cheapest overall."""
-        client, key, dispatched, masks = self.tasks[task.task_id]
+        client, key, dispatched, masks, execution = self.tasks[task.task_id]
         price, latency, region, regions = self.price, self.latency, self.region, self.regions
+        protocol = self.protocols and mode != Mode.DIRECT
+        f = task.fault_tolerance
+        if protocol:                                 # the model calls the worst case budgets, at run prices
+            key = key * (2 * f + 3) if mode == Mode.CFT else key * 2
+        times = execution if protocol else dispatched
         mask = masks[mode] & (self.slots > 0)
         if usable is not None:
             mask = mask & usable
@@ -141,7 +176,12 @@ class Search:
 
         if k == 1:                                   # a single agent in any mode: it leads itself
             cost = key + dispatch[region] + price[region, client] + constant
-            ok = mask & (dispatched + latency[region, client] + base <= limit) & (cost <= task.budget)
+            if protocol:
+                took = np.array([protocol_network_ms(mode, f, int(latency[self.orchestrator, r]), int(latency[r, client]),
+                                                     0, int(e)) for r, e in zip(region, execution)], dtype=np.int64)
+                ok = mask & (took + base <= limit) & (cost <= task.budget)
+            else:
+                ok = mask & (dispatched + latency[region, client] + base <= limit) & (cost <= task.budget)
             results = []
             for agents in self.by_region:
                 agents = agents[ok[agents]]
@@ -164,13 +204,19 @@ class Search:
                 for r, agents in enumerate(self.by_region):
                     agents = agents[mask[agents]]
                     agents = agents[np.lexsort((agents, key[agents]))]
-                    keep = _skyband(dispatched[agents], k)
-                    skyband[r] = (agents[keep], dispatched[agents][keep])
+                    keep = _skyband(times[agents], k)
+                    skyband[r] = (agents[keep], times[agents][keep])
             if time_left not in capped:
                 capped[time_left] = [skyband[r][0][skyband[r][1] <= time_left][:k] for r in range(regions)]
             return capped[time_left]
 
         def offsets(lead_region):
+            if protocol and mode == Mode.CFT:            # DESIGN 9.8's coefficient, versions member to member
+                a = 7 * k + 7 * f - 7 + 2 * (f + 1) * (k - 1)
+                return dispatch + a * price[lead_region], int(dispatch[lead_region] + (f + 1) * price[lead_region, client])
+            if protocol:                                 # DESIGN 9.7's planned worst case
+                follower = dispatch + price[:, client] + (7 + 6 * f) * (k - 1) * price[lead_region]
+                return follower, int(dispatch[lead_region] + price[lead_region, client])
             if mode == Mode.CFT:
                 follower = dispatch + PAXOS_MESSAGES_PER_FOLLOWER * price[lead_region]
             else:                                    # replies to the client, and the primary-centric bound
@@ -183,6 +229,12 @@ class Search:
             caps = []                                # (allowed follower regions, time left for dispatch + execution)
             for cap in sorted(set(int(x) for x in radius[has])):
                 near = has & (radius <= cap)
+                if protocol:                         # the radius cap fixes the bound up to the longest run
+                    longest = protocol_longest_run(mode, f, int(latency[self.orchestrator, lead_region]),
+                                                   int(latency[lead_region, client]), cap, limit - base)
+                    if longest >= 0:
+                        caps.append((near, longest))
+                    continue
                 if mode == Mode.CFT:
                     time_left = limit - base - PAXOS_HOPS * cap - int(latency[lead_region, client])
                     if time_left >= 0:

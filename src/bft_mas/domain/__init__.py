@@ -1,6 +1,6 @@
 """Immutable planning contracts; no solver, storage, or transport dependencies."""
 
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass, field, fields, is_dataclass
 from datetime import datetime
 from enum import StrEnum
 from functools import cached_property
@@ -121,6 +121,9 @@ class Config:
     seed: int
     accept_feasible: bool
     search: str = "auto"     # "exact", "bounded", or "auto": exact up to generation_limit, bounded beyond
+    # How committees are priced (DEC-99): "textbook-v1" (Paxos and PBFT, normal case) or "protocols-v1" (DESIGN
+    # 9.8 and 9.7, worst case). Left out of the identity at its default, so older scenarios keep their IDs.
+    cost_model: str = field(default="textbook-v1", metadata={"omit_default": True})
 
 
 @dataclass(frozen=True)
@@ -222,7 +225,8 @@ class SolveResult:
     tie_break: str | None = None     # "LEXICOGRAPHIC" when the optimal plan is the one fixed by rule, else "INCOMPLETE"
 
 
-_FIELD_NAMES: dict[type, tuple[str, ...]] = {}
+_FIELD_NAMES: dict[type, tuple[tuple[str, bool, Any], ...]] = {}
+COST_MODELS = ("textbook-v1", "protocols-v1")
 
 
 def to_data(value: Any) -> Any:
@@ -231,9 +235,11 @@ def to_data(value: Any) -> Any:
         return value
     if is_dataclass(value):
         names = _FIELD_NAMES.get(kind)
-        if names is None:
-            names = _FIELD_NAMES[kind] = tuple(f.name for f in fields(value))
-        return {name: to_data(getattr(value, name)) for name in names}
+        if names is None:              # a field marked omit_default is left out while it has its default
+            names = _FIELD_NAMES[kind] = tuple((f.name, bool(f.metadata.get("omit_default")), f.default)
+                                               for f in fields(value))
+        return {name: to_data(getattr(value, name)) for name, omit, default in names
+                if not (omit and getattr(value, name) == default)}
     if isinstance(value, datetime):
         return value.isoformat().replace("+00:00", "Z")
     if isinstance(value, (set, frozenset)):
