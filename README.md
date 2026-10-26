@@ -1,10 +1,11 @@
 # BFT MAS assignment core
 
 A static batch planner. Clients submit tasks to one orchestrator, which assigns each
-task to a single agent (direct), a crash-fault-tolerant committee (CFT, running Paxos),
-or a Byzantine committee (BFT, running PBFT). Every selected member must independently
-satisfy its task's skill and capability requirements. SCIP minimizes the total monetary
-cost, which is compute price plus the price of the protocol messages, while enforcing
+task to a single agent (direct), a crash-fault-tolerant committee (CFT, `2f+1` members,
+running propose, amend, rate), or a Byzantine committee (BFT, `3f+1` members, running rank,
+then agree). Every selected member must independently satisfy its task's skill and
+capability requirements. SCIP minimizes the total monetary cost, which is the price of
+the members' model calls plus the price of the protocol messages, while enforcing
 exactly one committee per task and shared agent capacity. Small batches are solved
 exactly; batches too large to enumerate are planned by a bounded search.
 
@@ -16,9 +17,10 @@ a real network: one node process per agent and an orchestrator, exchanging
 Ed25519-signed messages over TCP, with committees running the same protocol code (see
 "Networked runtime"). That runtime is a first step: messages are not encrypted, nothing
 is durable, and nodes compute the workloads instead of calling a model. Durable state and
-a model adapter are later steps. By default the planner prices textbook Paxos and PBFT;
-with `cost_model: protocols-v1` it prices the two protocols as built, in their worst
-case.
+a model adapter are later steps. The planner prices the two protocols in their average
+case, which until the rates of disagreement and failure are measured is their fault-free
+path; it can also price their worst case. The earlier Paxos and PBFT prices are kept only
+to reproduce old experiments (see "Cost and latency model").
 
 This file is the contract: input formats, commands, statuses, and output fields. The
 other documents:
@@ -95,16 +97,17 @@ limits or empty candidate pools produce JSON diagnostics without a model file.
 
 All five use two regions, `east` (centered at 40°N 75°W) and `west` (37°N 122°W). The
 orchestrator and every client are located near the east center. A message costs 1
-credit within a region and 4 between regions; every agent quotes 10 credits of
-compute.
+credit and takes 2 ms within a region, and costs 4 and takes 40 ms between regions; every
+agent quotes a 500 ms run for 10 credits, and a member of a committee also quotes a check
+or a ranking of 200 ms for 4 credits.
 
 | Scenario | Expected result |
 | --- | --- |
 | `direct.json` | Agent a1 (east) is chosen over a2 (west); 15 credits |
-| `cft_f1.json` | Three members, leader a1; 49 credits |
-| `bft_f1.json` | Four members, primary a1; 90 credits planned, 78 actual |
+| `cft_f1.json` | Three members, leader a1, which runs the task while the others check it; 37 credits |
+| `bft_f1.json` | Four members, primary a1; every member runs and ranks; 127 credits planned, 109 actual |
 | `infeasible_capacity.json` | BFT needs all four free slots, leaving none for the simultaneous direct task |
-| `feasible_capacity.json` | A fifth agent (west) takes the direct task; 114 credits planned, 102 actual |
+| `feasible_capacity.json` | A fifth agent (west) takes the direct task; 151 credits planned, 133 actual |
 
 "Planned" and "actual" differ only for BFT committees (see the cost model below). Each
 example has a single best plan.
@@ -170,6 +173,14 @@ values are errors.
   execution milliseconds, expiry, and version. Missing or expired quotes exclude
   that pair. Expiry means `expires_at <= planning_time`. Quotes no longer carry
   communication prices: those come from the protocol and the network tables.
+- A quote may also give the agent's **judgments** for the task, each as a time and a
+  price that come together: `check_ms` and `check_cost`, for checking a CFT leader's
+  output, and `ranking_ms` and `ranking_cost`, for ranking the committee's outputs. Under
+  the default cost model a quote for a task that allows CFT with `fault_tolerance` above
+  zero must give the check, and a quote for a task that allows BFT, or CFT when
+  `amendment_permille` is above zero, must give the ranking; otherwise the input is
+  invalid. `bft-mas quote` writes them from a node catalog (see "Quotes from a node
+  catalog"). They are left out of the snapshot identity when absent.
 - Timestamps require a timezone and are normalized to UTC. Deadlines must follow
   planning time; heartbeat timestamps cannot be in the future. Stale/unavailable
   agents cannot receive new assignments. Zero free slots are handled by the solver.
@@ -211,52 +222,88 @@ Optional configuration defaults:
 | `solver_time_limit_ms` | 30000 | SCIP solve limit; zero permits testing unresolved outcomes |
 | `seed` | 0 | SCIP randomization seed |
 | `accept_feasible` | false | Whether to accept a validated, limited incumbent |
-| `cost_model` | `textbook-v1` | `textbook-v1`: Paxos and PBFT in the normal case, as below; or `protocols-v1`: the protocols as built, in the worst case (see "The `protocols-v1` cost model"). At its default the field is left out of the snapshot identity, so scenarios without it keep their IDs |
+| `cost_model` | `protocols-average-v1` | How committees are priced (see "Cost and latency model"): `protocols-average-v1`, the protocols that run, in their average case; `protocols-worst-v1`, the same protocols in their worst case; or `textbook-v1`, the superseded Paxos and PBFT prices. Only `textbook-v1` is left out of the snapshot identity, so scenarios that name it keep their earlier IDs |
+| `amendment_permille` | 0 | Average model only: how often, per thousand CFT tasks, the leader's output is rejected and the amendment round runs; an integer from 0 to 1000 |
+| `leader_change_permille` | 0 | Average model only: how often, per thousand committee tasks, the committee changes leader once; an integer from 0 to 1000 |
 
 ## Cost and latency model
 
-This section describes the default cost model, `textbook-v1`; the last subsection
-describes `protocols-v1`. Each committee has a **leader**: the Paxos proposer for CFT,
-the PBFT primary for BFT, or the single agent for direct mode. The planner picks the
-leader. Costs and latencies describe the normal case: no leader failure, view change, or
-retransmission. **The leader is assumed never to be faulty.** (The simulator's BFT protocol
-backends replace a faulty leader, and send other messages than these; see
-"Simulation". This model does not price them; `protocols-v1` does.) Let `c` be the client's region and `o` the orchestrator's.
+The planner prices each committee by the protocol it runs (DECISIONS DEC-102):
+propose, amend, rate for CFT and rank, then agree for BFT ([DESIGN.md](DESIGN.md) §9.8,
+§9.7; "The CFT protocol backend" and "The BFT protocol backend" below). The default cost
+model, `protocols-average-v1`, prices their **average case**. Until the rates of
+disagreement and failure are measured (experiment E1), that is the **fault-free path**:
+no member crashes, and a CFT leader's output passes its followers' checks. The two rates
+of the configuration add the expected cost of amendment rounds and changes of leader.
+Two other models can be named: `protocols-worst-v1`, the same protocols in their worst
+case, and `textbook-v1`, the superseded Paxos and PBFT prices (the last two subsections).
+Let `c` be the client's region and `o` the orchestrator's.
 
-**Messages counted for one task:**
+Each committee has a **leader**: in CFT the member that runs the task, in BFT the first
+primary, in direct mode the single agent. The planner picks it.
 
-| Phase | Direct | CFT (Paxos), `n = 2f+1` | BFT (PBFT), `n = 3f+1` |
+**What a committee does on the fault-free path:**
+
+| Phase | Direct | CFT, `n = 2f+1` | BFT, `n = 3f+1` |
 | --- | --- | --- | --- |
 | Orchestration | client→orchestrator submit, orchestrator→client membership notice, then orchestrator→member dispatch and member→orchestrator completion for every member | same | same |
-| Agreement | none | prepare, promise, accept, accepted, decide: 5 messages between the leader and each follower | pre-prepare (`n−1`), prepare (`(n−1)²`), commit (`n(n−1)`) |
+| Model calls | the agent runs the task | the leader runs the task; each follower checks its output | every member runs the task, then ranks the outputs |
+| Agreement | none | per follower: ballot, verdict, store, acknowledgement, decided notice | outputs from every member to every other (`n(n−1)`), rankings to the primary (`n−1`), pre-prepare (`n−1`), prepares (`(n−1)²`), commits (`n(n−1)`) |
 | Result | agent→client | leader→client | every member→client |
 
-**Cost.** `total_cost = compute_cost + orchestration_cost + agreement_cost + result_cost`,
-where each message costs its link's `message_price`. Budgets and the objective use
-`total_cost`.
+**Cost.** `total_cost = compute_cost + orchestration_cost + agreement_cost + result_cost`.
+Each message costs its link's `message_price`, and each model call its quote: a run its
+`compute_cost`, a check its `check_cost`, a ranking its `ranking_cost`. Budgets and the
+objective use `total_cost`.
 
-For BFT, the exact agreement cost is 4 × the sum of message prices over all member
-pairs, whichever member is primary. The planner instead uses the upper bound
-`4(n−1) × (sum of prices from the primary to each other member)`. It never
-underestimates, and at the best primary it is below twice the exact cost. Each
-candidate reports both: `agreement_cost` and `total_cost` are planned, while
-`actual_agreement_cost` and `actual_total_cost` are exact. For direct and CFT
-committees the two are equal. Because budgets are checked against the planned cost,
-a BFT committee whose exact cost fits the budget can still be rejected.
+For BFT, the exact agreement cost is 6 × the sum of message prices over all member pairs
+plus the primary's links once. The planner instead uses the upper bound `(6n−5)` × the
+sum of prices from the primary to each other member, routing every message between two
+other members through the primary. It never underestimates, and at the best primary it
+is below twice the exact cost. Each candidate reports both: `agreement_cost` and
+`total_cost` are planned, while `actual_agreement_cost` and `actual_total_cost` are exact.
+For direct and CFT committees the two are equal unless rates are set. Because budgets are
+checked against the planned cost, a BFT committee whose exact cost fits the budget can
+still be rejected.
 
-**Latency.** With `lat` the link latency and `exec_i` member `i`'s quoted
-`execution_ms`:
+**Rates.** `amendment_permille` (CFT) and `leader_change_permille` (CFT and BFT) add the
+expected cost of paths other than the fault-free one, at the given rate per thousand
+tasks; both are 0 by default and are allowed only with this model.
+
+- *An amendment round* is priced with every follower rejecting: each follower's version to
+  every other member, the leader's ranking requests and the rankings, and every member's
+  ranking call (`ranking_cost`).
+- *A change of leader*, in CFT: every follower's takeover request, then one more
+  fault-free pass from the planner's leader (its run, the checks, five messages per
+  follower, the answer). In BFT: the view change and the new view's prepares and commits,
+  three messages between every pair of members.
+- In the planned cost every member's share is rounded up on its own, with a message
+  between two followers priced through the leader; in the exact cost the whole extra is
+  priced message by message and rounded up once.
+- The rates change the cost, not the deadline check, which uses the fault-free path.
+
+**Latency.** The fault-free path, with `exec_i`, `check_i` and `rank_i` member `i`'s quoted
+`execution_ms`, `check_ms` and `ranking_ms`, and `R` the largest latency from the leader to
+another member:
 
 ```text
 direct:  setup_ms + lat(o, a) + exec_a + lat(a, c) + agreement_ms[direct][0]
-cft:     setup_ms + max_i(lat(o, i) + exec_i) + 4 × max_followers lat(leader, i) + lat(leader, c) + agreement_ms[cft][f]
-bft:     setup_ms + max_i(lat(o, i) + exec_i) + 5 × max_backups lat(primary, i) + max_i lat(i, c) + agreement_ms[bft][f]
+cft:     setup_ms + lat(o, L) + exec_L + max_followers (2 × lat(L, i) + check_i) + 2R + lat(L, c) + agreement_ms[cft][f]
+bft:     setup_ms + max_i (lat(o, i) + exec_i) + max_i rank_i + 9R + lat(P, c) + agreement_ms[bft][f]
 ```
 
-The estimate is conservative: it waits for the slowest member, counts both Paxos
-round trips, and bounds PBFT's prepare and commit hops through the primary. A
-committee is eligible when the estimate fits the time remaining to its deadline;
-finishing exactly at the deadline is allowed.
+- CFT: the dispatch to the leader, its run, the ballot, the slowest follower's check and
+  verdict, the store and its acknowledgements, and the answer.
+- BFT: every member's dispatch and run, the outputs, the slowest ranking, the ranking to
+  the primary, the pre-prepare, the prepares, the commits, and the replies. Any two
+  members are at most `2R` apart and a member at most `lat(P, c) + R` from the client
+  (the triangle inequality), which gives `9R`.
+- The estimate takes the slowest member where the protocol goes on with the fastest few,
+  so it is conservative. Fault-free simulated runs of both protocols on random batches,
+  with checks and rankings no longer than the quoted ones, decide no later than it
+  (`tests/test_average_pricing.py`).
+- `agreement_ms` (processing) comes on top. A committee is eligible when the estimate fits
+  the time remaining to its deadline; finishing exactly at the deadline is allowed.
 
 **Leader choice.** For each committee, the planner evaluates every member as leader
 and keeps the cheapest one that meets the deadline within budget, with ties going to
@@ -267,10 +314,10 @@ integers. SCIP is a numerical solver: the adapter conservatively rejects batches
 whose sum of per-task maximum candidate costs exceeds `10^12`. This is not a formal
 exact-arithmetic certificate.
 
-At `fault_tolerance = 0`, direct, CFT, and BFT committees are single agents with the
-same message cost; they remain separate candidates and differ only in
-`agreement_ms`. Tie-breaking (below) then picks the first allowed mode in name order:
-`bft`, `cft`, `direct`.
+At `fault_tolerance = 0`, direct, CFT, and BFT committees are single agents. Direct and CFT
+cost the same; a lone BFT member still ranks its own output, so it costs its ranking more.
+They remain separate candidates. Among equal costs, tie-breaking (below) picks the first
+allowed mode in name order: `bft`, `cft`, `direct`.
 
 **Equal-cost plans.** When several plans have the same optimal cost, the planner
 returns one fixed by rule, not whichever the solver found first. Tasks are taken in
@@ -282,35 +329,32 @@ and `INCOMPLETE` if the solver time limit ran out first, in which case the plan 
 optimal but not the one the rule defines. It is null without a proven optimum.
 Under the bounded search the rule applies to the pooled candidates.
 
-### The `protocols-v1` cost model
+On `cft_f1` (one region, 2 ms and 1 credit per message): the leader's run and two checks
+(18 credits), orchestration 8, five messages to each follower (10), the answer (1): 37
+credits, in `10 + 2 + 500 + (2 + 200 + 2) + 2 × 2 + 2 + 50 = 772` ms. On `bft_f1`: four runs
+and four rankings (56), orchestration 10, `(6n − 5) × 3 = 57` planned (`6 × 6 + 3 = 39`
+exact), four replies: 127 planned and 109 exact, in `10 + 502 + 200 + 9 × 2 + 2 + 100 = 832` ms.
 
-With `"cost_model": "protocols-v1"` in `config`, CFT and BFT committees are priced as the
-protocols that the `protocols-sim-v1` and `protocols-net-v1` backends run: propose, amend,
-rate for CFT ([DESIGN.md](DESIGN.md) §9.8) and rank, then agree for BFT (§9.7). Direct
-tasks are priced as under `textbook-v1`. The planned cost and time cover the worst case
-the protocols allow, `f` faulty leaders in a row; the exact cost reported beside it
-(`actual_*`) is the normal case, without faults. A check and a ranking are model calls:
-each is priced at the member's quote and takes as long as its quoted run, until quotes
-give them separately (DECISIONS DEC-99).
+### The worst case (`protocols-worst-v1`)
 
-Notation: `L` is the leader (CFT) or the first primary (BFT); `μ(x, y)` and `lat(x, y)` are
-the message price and the latency between two parties' regions; `H = Σ_{i≠L} μ(L, i)`;
-`S` is the sum of `μ` over all pairs of members; `R = max_{i≠L} lat(L, i)` is the leader's
+With `"cost_model": "protocols-worst-v1"` (DECISIONS DEC-99; named `protocols-v1` until
+DEC-103), the same protocols are priced for the worst case they allow, `f` faulty leaders
+in a row; the exact cost reported beside it (`actual_*`) is the fault-free path. This model
+prices a check and a ranking as the member's run, price and time, and ignores the
+judgments of the quotes. Direct tasks are priced as under the default model.
+
+Notation: `L` is the leader (CFT) or the first primary (BFT); `H = Σ_{i≠L} μ(L, i)`, with
+`μ` the message price; `S` is the sum of `μ` over all pairs of members; `R` is the leader's
 radius, and `D = 2R` bounds the latency between any two members; `E` is the longest quoted
 `execution_ms` among the members; `Q` is the sum of their quoted `compute_cost`; and `orch`
-is the orchestration cost of the table above.
+is the orchestration cost.
 
 | | CFT, `n = 2f + 1` | BFT, `n = 3f + 1` |
 | --- | --- | --- |
 | `compute_cost` | `Q`: the leader's run and each follower's check | `2Q`: every member's run and ranking |
 | `result_cost` | `μ(L, c)` | `Σ_i μ(i, c)` |
-| `actual_agreement_cost` (normal case) | `5H`: a ballot, verdict, store, acknowledgement and decided notice per follower | `6S + H` |
+| `actual_agreement_cost` (fault-free) | `5H` | `6S + H` |
 | planned `total_cost` | `(2f + 3)·Q + orch + (f + 1)·μ(L, c) + (7n + 7f − 7 + 2(f + 1)(n − 1))·H` | `2Q + orch + Σ_i μ(i, c) + (7 + 6f)(n − 1)·H` |
-
-`agreement_cost` is the planned total less the compute, orchestration and result costs: the
-messages of the worst case and the model calls of later views. The planned cost is never
-below the exact one, and each member's part of it depends only on its link to the leader,
-so the bounded search stays exact per task.
 
 ```text
 dispatch = lat(o, L) + R          reply = lat(L, c) + R
@@ -332,10 +376,31 @@ scenario's. A run keeps its own settings; the planner does not set them. Experim
 | `rank_pbft`: `ranking_wait_ms` | `w` |
 | `rank_pbft`: `view_timeout_ms` | `T` |
 
-On `cft_f1` (one region, 2 ms and 1 credit per message, runs of 500 ms and 10 credits)
-the committee costs 49 in the normal case and is planned at 218, with a time bound of
-3,148 ms, so the example's budget of 100 and 1 s deadline make it infeasible. On `bft_f1`
-it costs 133 and is planned at 211.
+On `cft_f1` the committee costs 49 on the fault-free path (a check priced as a run) and is
+planned at 218, with a time bound of 3,148 ms, so the example's budget of 100 and 1 s
+deadline make it infeasible. On `bft_f1` it costs 133 and is planned at 211, above the
+example's budget of 150.
+
+### Superseded: Paxos and PBFT (`textbook-v1`)
+
+Until DEC-102 (2026-10-26) the planner priced CFT committees as single-decree Paxos and
+BFT committees as textbook PBFT, in the normal case, with every member running the task.
+Neither protocol runs in this system, so those prices describe nothing it does. The model
+stays selectable with `"cost_model": "textbook-v1"`, only so that the experiment records
+made before 2026-10-26 (DESIGN.md §7, up to X26) can be reproduced: it needs no judgments,
+allows no rates, and is left out of the snapshot identity, so such a scenario keeps its
+earlier ID. It priced every member's run (`compute_cost`), the orchestration and result
+messages as above, and as agreement Paxos's prepare, promise, accept, accepted and decide
+between the leader and each follower (`5H`), or PBFT's pre-prepare, prepares and commits
+(exactly `4S`, planned as `4(n − 1)·H`). Its latencies were:
+
+```text
+cft:  setup_ms + max_i (lat(o, i) + exec_i) + 4R + lat(L, c) + agreement_ms[cft][f]
+bft:  setup_ms + max_i (lat(o, i) + exec_i) + 5R + max_i lat(i, c) + agreement_ms[bft][f]
+```
+
+It priced the `cft_f1` committee at 49 credits and 572 ms, and the `bft_f1` committee at 90
+credits planned (78 exact) and 624 ms.
 
 ## Search modes
 
@@ -476,15 +541,16 @@ never advances virtual time.
 
 **What is simulated.** With the default backend, `central-sim-v1`, members only execute
 and report, the collector's vote count stands in for agreement, and the committee's
-leader plays no part; Paxos and PBFT, which the default cost model prices, are not
-simulated. With `rank-pbft-sim-v1` (see "The BFT protocol backend"), BFT committees run
+leader plays no part. With `rank-pbft-sim-v1` (see "The BFT protocol backend"), BFT committees run
 the protocol of [DESIGN.md](DESIGN.md) §9.7 message by message, including the replacement
 of a faulty primary; CFT and direct tasks keep the central collector. With
 `protocols-sim-v1` (see "The CFT protocol backend"), BFT committees run that protocol too,
 and CFT committees run propose, amend, rate (§9.8), including the replacement of a
-crashed leader; direct tasks keep the central collector. Under the default cost model the
-planner does not price these protocols, so their decisions can come later than the plan's
-estimate; with `cost_model: protocols-v1` it prices their worst case.
+crashed leader; direct tasks keep the central collector. The default cost model prices
+these protocols' fault-free path, so a fault-free run of either decides no later than the
+plan's estimate when the backend's check and ranking times are no longer than the quoted
+ones; with faults it can decide later. `protocols-worst-v1` prices
+their worst case.
 
 ### Input envelope
 
@@ -628,9 +694,11 @@ separately.
 Equal-time events run in this order: scripted controls (crash, cancel, injected
 message), setup completion, worker and ranking completion, message delivery, protocol
 timers, collector decision, deadline expiry, enforced stop. With `central-sim-v1`, and
-without overrides, faults, or a latency model, every commit is no later than the
-candidate's `latency_ms`, because the estimate also counts the protocol hops that are
-not simulated.
+without overrides, faults, or a latency model, every direct and BFT commit is no later
+than the candidate's `latency_ms`, because the estimate also counts the protocol hops
+that are not simulated. A CFT commit can be later: the collector waits for `f + 1`
+members' runs, while the estimate counts the leader's run and the followers' checks. (Under
+`textbook-v1`, which prices every member's run, CFT commits keep the bound too.)
 
 Before dispatch the whole plan is rechecked at the decision time: availability,
 heartbeat age, versions, quote expiry, free slots, and that `latency_ms` still fits.
@@ -830,24 +898,23 @@ and not with record order; `run_id` also binds the plan and the simulator versio
 ### Simulation examples
 
 `examples/simulation/` wraps three planning examples with an input and a 100 ms stop
-grace. Without faults each commits no later than its estimate under the central
-collector; under a protocol backend it does not, because these examples use the default
-cost model, which does not price the protocols:
+grace. Without faults each commits no later than its estimate, under the central
+collector and under the protocol backends:
 
 | Example | Commit | Estimate |
 | --- | --- | --- |
 | `direct.json` | 514 ms | 514 ms |
-| `cft_f1.json` | 564 ms | 572 ms |
-| `bft_f1.json` | 614 ms | 624 ms |
-| `code_cft.json` | 564 ms | 572 ms |
-| `bft_rank_f1.json` | 724 ms | 624 ms |
-| `cft_par_f1.json` | 722 ms | 572 ms |
+| `cft_f1.json` | 564 ms | 772 ms |
+| `bft_f1.json` | 614 ms | 832 ms |
+| `code_cft.json` | 564 ms | 772 ms |
+| `bft_rank_f1.json` | 724 ms | 832 ms |
+| `cft_par_f1.json` | 722 ms | 772 ms |
 
 `bft_rank_f1.json` is `bft_f1.json` under `rank-pbft-sim-v1` (ranking 200 ms, output
 wait 600 ms, ranking wait 50 ms, view timer 200 ms). Every output has arrived at 514 ms,
 the rankings end at 714 ms, and the pre-prepare, prepares, commits, and replies take
-2 ms each: the client accepts at 724 ms, 100 ms after the plan's estimate, because the
-planner does not price the ranking run or the extra rounds. It sends 52 messages: 4
+2 ms each: the client accepts at 724 ms, 108 ms before the plan's estimate, which takes
+the slowest member and the farthest links at every step. It sends 52 messages: 4
 requests, 43 protocol messages, 4 completion notices, and the client's decision notice
 to the orchestrator.
 
@@ -864,7 +931,9 @@ expires.
 `math_bft_rank.json` is `math_bft.json` under `rank-pbft-sim-v1` (ranking 20 s, output
 wait 200 s, ranking wait 5 s, view timer 30 s). The same four members write the answer
 four ways, but ranking decides among them: 494 of 500 replications succeed, every
-committed answer is correct, and 6 expire at the deadline.
+committed answer is correct, and 6 expire at the deadline. In 6 runs (1.2%) the
+commit comes after the plan's estimate of 259.6 s, because the sampled times exceed the
+quoted ones.
 
 `code_cft.json` runs a code task: two of the three members happen to write the program
 the same way, so their two votes commit it, and the third member's equivalent program
@@ -878,13 +947,17 @@ the 5-minute deadline in the other 4. The run exits with 7 (`COMPLETED_WITH_FAIL
 `priced_batch.json` is a batch of two math and two coding tasks (direct, CFT `f=1`, BFT
 `f=1`) over nine agents, one per node of `examples/catalogs/published_nodes.json`, with
 quotes generated by `bft-mas quote` and budgets in microdollars (1 credit = US$0.000001).
-The planner puts both coding tasks on the cheap DeepSeek Flash API node, which fills its
-two slots, and the 60-second math task on the R1-distill 8B node, because the cheaper
-V4 Pro API node's 90th-percentile time (76 s) misses the deadline. The plan costs
-61,967 credits (about US$0.062). Over 500 sampled runs the two direct tasks succeed in
-100% (`c2`) and 99.6% (`m1`) of runs. The CFT code task and the BFT math task fail in
+The planner puts the direct coding task `c2` on the cheap DeepSeek Flash API node (`a8`),
+which also joins the BFT math committee and so fills its two slots. The CFT coding task is
+led by the Llama 8B node on an H100 (`a1`), which runs the program while the 70B and
+R1-distill 8B nodes check it; `a1` sits on the BFT committee too, so its slots are full as
+well. The 60-second math task `m1` then goes to the Llama 8B node on an L40S, the cheapest
+with a free slot. The plan costs 38,645 credits (about US$0.039; 38,591 exact). Over 500
+sampled runs the two direct tasks succeed in every run. The CFT code task and the BFT math
+task fail in
 every run because their members write their outputs differently: in the first run the
-code task's three members send three different programs and the math task's four
+code task's three members, which all run it under the central collector, send three
+different programs and the math task's four
 members split two and two. The run exits with 7 (`COMPLETED_WITH_FAILURES`).
 
 ## Networked runtime
@@ -907,7 +980,7 @@ A lost message is not sent again. Nodes do not call a model: the only adapter,
 the workload's own check, which knows the right answer, and checks a CFT leader's output
 the same way. A node that failed to reach a party treats it as down for 0.5 s and drops
 what it sends there meanwhile, so runs on the same nodes should start at least a second
-apart. The planner prices the protocols only with `cost_model: protocols-v1`.
+apart.
 
 ### On one machine
 
@@ -1141,6 +1214,15 @@ samples the node's response time and output length (20,000 draws by default, see
 | `compute_cost` | the price, at the mean (default) or the same percentile, divided by `credit_usd` and rounded up |
 | `expires_at` | planning time plus `quote_validity_s` (default one hour) |
 | `version` | unchanged when the values are unchanged, otherwise one higher; 1 for a new quote |
+| `check_ms`, `check_cost` | for a task that allows CFT with `fault_tolerance` above zero, when the catalog gives `judgments`: a check, quoted as above |
+| `ranking_ms`, `ranking_cost` | for a task that allows BFT, or CFT with `fault_tolerance` above zero, when the catalog gives `judgments`: a ranking of `3f + 1` outputs (BFT allowed) or `2f + 1` (CFT only), quoted as above |
+
+A judgment is quoted as a request of its own to the same node. A check reads the
+judgment's template, the task's prompt and one output; a ranking reads its template, the
+task's prompt and every candidate output, plus `per_candidate_tokens` for each. Each output
+counts at the node's mean output length for the task's category. The output is drawn from
+the judgment's own distribution. The judgment lengths in the example catalog are
+assumptions until experiment E1 measures them (DECISIONS DEC-103).
 
 Billing is per node:
 
@@ -1160,6 +1242,7 @@ Catalog fields:
 | `nodes` | latency profiles (as in "Latency model") with a `billing` record and an optional `source` note |
 | `agents` | `{agent_id, node}`: which node each agent is |
 | `tasks` | `{task_id, category, prompt_tokens}`, all optional per task: the category defaults to the task's workload category, prompt tokens to `default_prompt_tokens` (0) |
+| `judgments` | optional: `{check, ranking, source?}`, each `{template_tokens, per_candidate_tokens?, output_tokens}` with `output_tokens` a distribution as in "Latency model"; without it no judgment fields are written |
 | `notes` | free-text provenance |
 
 Quotes of agents not in the catalog are kept. For an envelope, the simulator's latency
@@ -1167,13 +1250,20 @@ model is set to the catalog's profiles and agent assignments; its seed and repli
 count are kept. The result is validated before it is written, and regenerating it with
 the same catalog changes nothing. The command prints `{"quote_status", "report",
 "document"}`; the report lists each node's sampled mean and percentile time, mean output
-tokens, price, and credits. Exit codes: 0 `QUOTED`, 2 `INVALID_INPUT`, 5 `ERROR`.
+tokens, price, and credits, and the same for each judgment with its prompt length. The
+input is read under `textbook-v1`, so a scenario that lacks the judgments the default model
+requires can be quoted; the result is validated under its own cost model. Exit codes: 0 `QUOTED`, 2 `INVALID_INPUT`, 5 `ERROR`.
 
 `examples/catalogs/published_nodes.json` holds nine nodes built from published figures:
 seven self-hosted (Llama 8B and 70B, instruct and R1-distill, on H100 or L40S) and two
 DeepSeek API models. Every number and its source is in
 `archive/docs/LATENCY_PROFILES.md`. These are published figures, not measurements of
-our nodes.
+our nodes. Its judgments are assumed from experiment E1's prompts: a check of 100 template
+tokens that writes 32 tokens on average (at most 1,024, for a rejection with a version),
+and a ranking of 120 tokens plus 8 per candidate that writes 128 on average (at most 384).
+In `priced_batch.json` the Llama 8B node on an H100 quotes the BFT math task `m2` at 5.9 s
+(90th percentile) and 3,031 credits for a run and 1.4 s and 710 credits for a ranking of four
+answers, and the CFT coding task `c1` at 0.37 s and 212 credits for a check.
 
 ## Regions from locations
 
@@ -1258,8 +1348,8 @@ For `feasible_capacity.json` at 150 km the result is two regions: `r01` is the w
 agent and `r02` (7.7 km wide) the four east agents. Both clients and the orchestrator
 are mapped to `r02`, within 4 km of its center, so nothing is understated. A message
 costs 1 credit and takes 2 ms within `r01`, 1 credit and 3 ms within `r02`, and 5 credits
-and 43 ms between them. The plan then costs 117 credits planned (105 actual), against
-114 with the example's hand-written table, whose cross-region price is 4.
+and 43 ms between them. The plan then costs 154 credits planned (136 actual), against
+151 with the example's hand-written table, whose cross-region price is 4.
 
 Moving one client to London shows the other case. The regions, the links, and the plan
 are unchanged. The client is mapped to `r02`, 5,686 km from its center, and
@@ -1336,7 +1426,7 @@ domain and candidate generator have no SCIP dependency.
 ## Tests
 
 ```bash
-conda run -n bft-mas python -m pytest -q        # 1,474 cases, about 45 seconds
+conda run -n bft-mas python -m pytest -q        # 1,606 cases, about 50 seconds
 ```
 
 [DESIGN.md](DESIGN.md) §8 says what each test module checks and what passing does not
