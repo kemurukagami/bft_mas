@@ -16,10 +16,11 @@ from hashlib import sha256
 from bft_mas.domain import Candidate, Mode
 from bft_mas.policies import microseconds
 from bft_mas.runtime import (
-    AGREEMENT_BACKEND, EPOCH, RANK_PBFT_BACKEND, TERMINAL, SimulationInvariantError, SlotLedger, TaskState, transition,
+    AGREEMENT_BACKEND, EPOCH, PROTOCOLS_BACKEND, RANK_PBFT_BACKEND, TERMINAL, SimulationInvariantError, SlotLedger, TaskState, transition,
 )
 from bft_mas.simulation.collector import Collector
 from bft_mas.simulation.latency import Sampler
+from bft_mas.simulation import propose_amend_rate as par
 from bft_mas.simulation.rank_pbft import Context, Keys, Member, ReplyCollector, primaries
 from bft_mas.simulation.records import (
     PROTOCOL_TYPES, Byzantine, Cancel, Crash, Inject, MessageFault, Partition, RawResult, ResultOverride, Silent,
@@ -33,6 +34,7 @@ PRIORITY = {
     "setup": 2,         # setup completion sends the execution requests
     "work_done": 3,     # worker completion
     "rank_done": 3,     # a protocol member's ranking run ends
+    "check_done": 3,    # a CFT follower's check ends (propose, amend, rate)
     "deliver": 4,       # message delivery
     "timer": 5,         # a protocol member's timer
     "decide": 6,        # collector decision after processing
@@ -88,8 +90,9 @@ class TaskRun:
     completions: set = field(default_factory=set)   # members whose completion notice arrived
     cleanup_at: int | None = None
     backend: str = AGREEMENT_BACKEND
-    members: dict | None = None                       # rank-pbft-sim-v1: member -> protocol state machine
-    ctx: Context | None = None
+    members: dict | None = None                       # protocol backends: member -> protocol state machine
+    ctx: Context | par.Context | None = None
+    kind: str = "central"                             # central, bft (rank, then agree), or cft (propose, amend, rate)
 
     @property
     def protocol(self) -> bool:
@@ -134,6 +137,13 @@ class Engine:
         timing = settings and {"output_wait": settings.output_wait_ms * 1000,
                                "ranking_wait": settings.ranking_wait_ms * 1000,
                                "view_timeout": settings.view_timeout_ms * 1000}
+        cft_settings = sim.propose_amend_rate
+        self.check_us = cft_settings.check_ms * 1000 if cft_settings else 0
+        self.cft_ranking_us = cft_settings.ranking_ms * 1000 if cft_settings else 0
+        cft_timing = cft_settings and {"leader_wait": cft_settings.leader_wait_ms * 1000,
+                                       "ballot_wait": cft_settings.ballot_wait_ms * 1000,
+                                       "ranking_wait": cft_settings.ranking_wait_ms * 1000,
+                                       "store_wait": cft_settings.store_wait_ms * 1000}
 
         self.runs: dict[str, TaskRun] = {}
         self.executions: dict[tuple[str, str], Execution] = {}
@@ -141,20 +151,27 @@ class Engine:
             task = self.tasks[c.task_id]
             deadline = microseconds(task.deadline_at - snapshot.planning_time)
             boundary = deadline + sim.stop_grace_ms * 1000
-            protocol = sim.agreement_backend == RANK_PBFT_BACKEND and c.mode == Mode.BFT
-            backend = RANK_PBFT_BACKEND if protocol else AGREEMENT_BACKEND
+            bft = sim.agreement_backend in (RANK_PBFT_BACKEND, PROTOCOLS_BACKEND) and c.mode == Mode.BFT
+            cft = sim.agreement_backend == PROTOCOLS_BACKEND and c.mode == Mode.CFT
+            backend = sim.agreement_backend if bft or cft else AGREEMENT_BACKEND
             policy = RESULT_POLICIES[task.result_policy]
             state = TaskState.SUBMITTED
             for step in (TaskState.READY, TaskState.RESERVED, TaskState.RUNNING):    # intake, holds, dispatch
                 state = transition(state, step)
-            if protocol:
+            if cft:
+                ctx = par.Context(task.task_id, attempts[c.task_id], tuple(sorted(c.members)),
+                                  par.leaders(c.members, c.leader), c.f, policy)
+                members = {m: par.Member(ctx, m, cft_timing) for m in c.members}
+                self.runs[c.task_id] = TaskRun(c, attempts[c.task_id], deadline, boundary, par.AnswerCollector(ctx), 0,
+                                               state, backend=backend, members=members, ctx=ctx, kind="cft")
+            elif bft:
                 ctx = Context(task.task_id, attempts[c.task_id], tuple(sorted(c.members)),
                               primaries(c.members, c.leader), c.f, policy)
                 keys = Keys(attempts[c.task_id], c.members)
                 judge = self._judge(task)
                 members = {m: Member(ctx, m, keys, timing, judge, byzantine.get((c.task_id, m))) for m in c.members}
                 self.runs[c.task_id] = TaskRun(c, attempts[c.task_id], deadline, boundary, ReplyCollector(ctx, keys), 0,
-                                               state, backend=backend, members=members, ctx=ctx)
+                                               state, backend=backend, members=members, ctx=ctx, kind="bft")
             else:
                 context = {"task_id": task.task_id, "task_version": task.version, "attempt_id": attempts[c.task_id],
                            "epoch": EPOCH, "input_digest": task.input_digest, "result_policy": task.result_policy,
@@ -366,8 +383,10 @@ class Engine:
                     "epoch": EPOCH, "member": member, "input_ref": task.input_ref, "input_digest": task.input_digest,
                     "executor": task.executor, "result_policy": task.result_policy,
                     "agreement_backend": run.backend, "stop_at_us": run.boundary}
-            if run.protocol:
+            if run.kind == "bft":
                 body.update(committee=list(run.ctx.members), primaries=list(run.ctx.primaries), f=run.ctx.f)
+            elif run.kind == "cft":
+                body.update(committee=list(run.ctx.members), leaders=list(run.ctx.leaders), f=run.ctx.f)
             self.send("request", task_id, member, "orchestrator", f"agent:{member}", body)
 
     def _orchestrator_receive(self, message: Message):
@@ -406,6 +425,9 @@ class Engine:
             self._cancel(ex)
 
     def _request(self, ex: Execution):
+        if self.runs[ex.task_id].kind == "cft":
+            self._cft_request(ex)
+            return
         if ex.state == "FINISHED" and self.runs[ex.task_id].protocol:
             self.log("duplicate_request_ignored", ex.task_id, ex.agent_id)
             return
@@ -434,11 +456,33 @@ class Engine:
                 self.worker_faults[ex.task_id].setdefault(ex.agent_id, ("byzantine", self.now))
             self._act(ex.task_id, ex.agent_id, run.members[ex.agent_id].on_start(self.now))
 
+    def _cft_request(self, ex: Execution):
+        """propose, amend, rate: a member holds its slot from the request until it decides or stops; it runs the
+        task only when its state machine asks (the leader at once, a later leader that must run it again)."""
+        if ex.started_at is not None:
+            self.log("duplicate_request_ignored", ex.task_id, ex.agent_id)
+            return
+        refused = ("STOPPED" if ex.state == "STOPPED" else "CANCELLED" if ex.cancel_received
+                   else "AFTER_STOP_BOUNDARY" if ex.stop_ran or self.now > ex.boundary
+                   else "SLOT_LIMIT" if self.running[ex.agent_id] >= self.allocation[ex.agent_id] else None)
+        if refused:
+            self.log("request_refused", ex.task_id, ex.agent_id, reason=refused)
+            return
+        ex.state, ex.started_at = "RUNNING", self.now
+        self.running[ex.agent_id] += 1
+        self.log("member_started", ex.task_id, ex.agent_id)
+        if (ex.task_id, ex.agent_id) in self.silent:
+            self._silence(ex.task_id, ex.agent_id)
+        self._act(ex.task_id, ex.agent_id, self.runs[ex.task_id].members[ex.agent_id].on_start(self.now))
+
     def _end(self, ex: Execution, state: str):
         ex.state, ex.ended_at = state, self.now
         self.running[ex.agent_id] -= 1
 
     def _on_work_done(self, task_id, agent_id):
+        if self.runs[task_id].kind == "cft":
+            self._cft_run_done(task_id, agent_id)
+            return
         ex = self.executions[task_id, agent_id]
         if ex.state != "RUNNING":                 # stopped, cancelled, or crashed before finishing
             return
@@ -467,6 +511,22 @@ class Engine:
         ex.completion = {"task_id": task_id, "attempt_id": self.runs[task_id].attempt_id, "member": agent_id,
                          "outcome": "finished"}
         self._send_stored(ex, results=True)
+
+    def _cft_run_done(self, task_id, agent_id):
+        """A CFT leader's run has ended: its output (or a scripted result's) goes to its state machine."""
+        ex = self.executions[task_id, agent_id]
+        if ex.state != "RUNNING" or self._muted(task_id, agent_id):    # stopped, cancelled, crashed, or silent
+            return
+        self.log("work_finished", task_id, agent_id)
+        override = self.overrides.get((task_id, agent_id))
+        if override is not None:
+            self.applied[override.fault_id].add(task_id)
+            self.worker_faults[task_id].setdefault(agent_id, ("result", self.now))
+            text = override.messages[0].output
+        else:
+            task = self.tasks[task_id]
+            text = canonical_bytes(EXECUTORS[task.executor].execute(self.payloads[task.input_ref], agent_id)).decode()
+        self._act(task_id, agent_id, self.runs[task_id].members[agent_id].on_output(self.now, text))
 
     def _cancel(self, ex: Execution):
         ex.cancel_received = True
@@ -614,10 +674,21 @@ class Engine:
             elif kind == "timer":
                 self.push(action[2], "timer", task_id, agent_id, name=action[1])
             elif kind == "rank":
-                self.push(self.now + self.ranking_us, "rank_done", task_id, agent_id)
+                if len(action) == 1:                  # rank, then agree: the member's judge ranks when it ends
+                    self.push(self.now + self.ranking_us, "rank_done", task_id, agent_id)
+                else:                                 # propose, amend, rate: the versions to rank, and its own
+                    self.push(self.now + self.cft_ranking_us, "rank_done", task_id, agent_id,
+                              values=action[1], own=action[2])
+            elif kind == "run":                      # propose, amend, rate: a leader runs the task
+                self.log("work_started", task_id, agent_id)
+                self.push(self.now + self.duration[task_id, agent_id], "work_done", task_id, agent_id)
+            elif kind == "check":                    # propose, amend, rate: a follower checks the leader's output
+                self.push(self.now + self.check_us, "check_done", task_id, agent_id, value=action[2])
             elif kind == "decided":
                 ex = self.executions[task_id, agent_id]
                 if ex.completion is None and not self._muted(task_id, agent_id):
+                    if self.runs[task_id].kind == "cft" and ex.state == "RUNNING":
+                        self._end(ex, "FINISHED")      # a CFT member's part ends when it decides
                     ex.completion = {"task_id": task_id, "attempt_id": self.runs[task_id].attempt_id,
                                      "member": agent_id, "outcome": "decided"}
                     self.send("completion", task_id, agent_id, endpoint, "orchestrator", ex.completion)
@@ -637,9 +708,29 @@ class Engine:
         if not self._muted(task_id, agent_id):
             self._act(task_id, agent_id, self.runs[task_id].members[agent_id].on_timer(self.now, name))
 
-    def _on_rank_done(self, task_id, agent_id):
-        if not self._muted(task_id, agent_id):
-            self._act(task_id, agent_id, self.runs[task_id].members[agent_id].on_ranked(self.now))
+    def _on_rank_done(self, task_id, agent_id, values=None, own=None):
+        if self._muted(task_id, agent_id):
+            return
+        member = self.runs[task_id].members[agent_id]
+        if values is None:
+            self._act(task_id, agent_id, member.on_ranked(self.now))
+        else:                                     # propose, amend, rate: the same honest judge ranks the versions
+            self._act(task_id, agent_id, member.on_ranked(self.now, self._judge(self.tasks[task_id])(agent_id, own, values)))
+
+    def _on_check_done(self, task_id, agent_id, value=None):
+        """A follower's simulated check (DEC-98): it approves an output the harness judges correct, and otherwise
+        rejects it and writes its own output (or its scripted result's) as its version."""
+        if self._muted(task_id, agent_id):
+            return
+        task = self.tasks[task_id]
+        workload, payload = EXECUTORS[task.executor], self.payloads[task.input_ref]
+        approve = bool(workload.correct(value, payload))
+        version = None
+        if not approve:
+            override = self.overrides.get((task_id, agent_id))
+            version = (override.messages[0].output if override is not None
+                       else canonical_bytes(workload.execute(payload, agent_id)).decode())
+        self._act(task_id, agent_id, self.runs[task_id].members[agent_id].on_checked(self.now, approve, version))
 
     def _client_receive(self, message: Message):
         run = self.runs[message.task_id]

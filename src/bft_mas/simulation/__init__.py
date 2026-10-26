@@ -201,8 +201,10 @@ def _report(sim, plan, engine: Engine, charges, common, wall) -> SimulationResul
         membership = {"task_id": c.task_id, "attempt_id": run.attempt_id, "epoch": EPOCH, "mode": str(c.mode),
                       "f": c.f, "members": list(c.members), "leader": c.leader,
                       "threshold": threshold(c.mode, c.f), "agreement_backend": run.backend}
-        if run.protocol:          # prepare and commit quorums of 2f+1; the client accepts f+1 equal replies
+        if run.kind == "bft":     # prepare and commit quorums of 2f+1; the client accepts f+1 equal replies
             membership.update(reply_threshold=run.ctx.f + 1, primaries=list(run.ctx.primaries))
+        elif run.kind == "cft":   # an answer goes out once f+1 members store it; the client keeps the first
+            membership.update(reply_threshold=1, leaders=list(run.ctx.leaders))
         memberships.append(membership)
         members = []
         for member in c.members:
@@ -273,8 +275,13 @@ NETWORK_FAULTS = (MessageFault, Partition)
 
 
 def _protocol(run) -> dict:
-    """`rank-pbft-sim-v1`: each member's view, decision, and proofs, and the rule's computation on the
-    decided bundle as the first member (by ID) that decided the client's result computed it."""
+    """Rank, then agree: each member's view, decision, and proofs, and the rule's computation on the
+    decided bundle as the first member (by ID) that decided the client's result computed it. Propose, amend,
+    rate: each member's view and decision, and how the client's answer was reached."""
+    if run.kind == "cft":
+        return {"leaders": list(run.ctx.leaders), "majority": run.ctx.majority,
+                "members": {member: m.evidence() for member, m in sorted(run.members.items())},
+                "answer": run.collector.how}
     accepted = run.collector.quorum[0] if run.collector.quorum else None
     outcome = next((m.decided[2] for _, m in sorted(run.members.items())
                     if m.decided is not None and run.collector.quorum and m.decided[2]["result"] == accepted), None)

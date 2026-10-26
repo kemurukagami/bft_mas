@@ -38,6 +38,8 @@ from dataclasses import dataclass
 from bft_mas.workloads import _Policy
 
 BACKEND = "protocols-sim-v1"
+# Member-to-member message types (the answer to the client is the engine's `reply`).
+MESSAGE_TYPES = ("ballot", "verdict", "version", "rank_request", "ranking", "store", "ack", "decided", "takeover")
 TIMING_FIELDS = ("leader_wait", "ballot_wait", "ranking_wait", "store_wait")
 
 
@@ -287,15 +289,15 @@ class Member:
         elif rejections >= self.ctx.majority:
             self._amend(now)
 
-    def _on_reply(self, now, sender, body):
-        reply = body.get("reply")
+    def _on_verdict(self, now, sender, body):
+        verdict = body.get("verdict")
         lead = self.lead
-        if not (self.ctx.ours(reply, "reply") and lead is not None and reply["view"] == lead["view"]):
+        if not (self.ctx.ours(verdict, "verdict") and lead is not None and verdict["view"] == lead["view"]):
             return
-        if lead["phase"] != "ballot" or reply.get("output") != lead["output"]:
-            self._log("late_reply", view=reply["view"], member=sender)     # after the ballot's time limit
+        if lead["phase"] != "ballot" or verdict.get("output") != lead["output"]:
+            self._log("late_verdict", view=verdict["view"], member=sender)     # after the ballot's time limit
             return
-        approve, vd = reply.get("approve"), reply.get("version")
+        approve, vd = verdict.get("approve"), verdict.get("version")
         if type(approve) is not bool or (not approve and not _is_digest(vd)) or sender in lead["votes"]:
             return
         lead["votes"][sender] = (approve, None if approve else vd)
@@ -479,8 +481,8 @@ class Member:
 
     def _send_reply(self, now: int, view: int, d: str):
         approve, vd = self.replies[d]
-        self._send(self.ctx.leader(view), "reply",
-                   {"reply": self.ctx.stamp("reply", view=view, output=d, approve=approve, version=vd)})
+        self._send(self.ctx.leader(view), "verdict",
+                   {"verdict": self.ctx.stamp("verdict", view=view, output=d, approve=approve, version=vd)})
         if not approve and vd is not None:
             self._send_version(view, vd)
         self._wait(now, view, "ballot_wait")

@@ -10,10 +10,10 @@ from pathlib import Path
 
 from bft_mas.domain import InputError, Mode
 from bft_mas.interfaces.scenario import array, boolean, integer, mode, parse_scenario, read_json, record, string
-from bft_mas.runtime import AGREEMENT_BACKEND, BACKENDS, RANK_PBFT_BACKEND
+from bft_mas.runtime import AGREEMENT_BACKEND, BACKENDS, PROTOCOLS_BACKEND, RANK_PBFT_BACKEND
 from bft_mas.simulation.records import (
     CLAIMABLE, MESSAGE_TYPES, PROTOCOL_TYPES, Byzantine, Cancel, Crash, Distribution, ExecutionOverride, Inject,
-    LatencyModel, LinkOverride, MessageFault, NodeProfile, Partition, RankPbftSettings, RawResult, ResultOverride,
+    LatencyModel, LinkOverride, MessageFault, NodeProfile, Partition, ProposeAmendRateSettings, RankPbftSettings, RawResult, ResultOverride,
     Selector, Silent, SimulationInput,
 )
 from bft_mas.workloads import EXECUTORS, RESULT_POLICIES, digest
@@ -38,6 +38,8 @@ FAULT_FIELDS = {
 BYZANTINE_FIELDS = ("output_to", "outputs", "favor", "omit", "equivocate", "silent_primary", "forge_prepare", "skip")
 FAULT_OPTIONAL = {"inject": ("claimed",), "duplicate": ("after_ms",), "byzantine": BYZANTINE_FIELDS}
 RANK_PBFT_FIELDS = ("ranking_ms", "output_wait_ms", "ranking_wait_ms", "view_timeout_ms")
+PROPOSE_AMEND_RATE_FIELDS = ("check_ms", "ranking_ms", "leader_wait_ms", "ballot_wait_ms", "ranking_wait_ms",
+                             "store_wait_ms")
 
 
 def _reference(value, path, known, what):
@@ -345,21 +347,35 @@ def parse_simulation(data) -> SimulationInput:
 
     sim = record(data["simulation"], "simulation", (), ("planning_delay_ms", "stop_grace_ms", "agreement_backend",
                                                         "execution_ms", "link_latency_ms", "collector_ms", "faults",
-                                                        "latency_model", "rank_pbft"))
+                                                        "latency_model", "rank_pbft", "propose_amend_rate"))
     backend = string(sim.get("agreement_backend", AGREEMENT_BACKEND), "simulation.agreement_backend")
     if backend not in BACKENDS:
         raise InputError("simulation.agreement_backend", f"expected one of {', '.join(BACKENDS)}")
     rank_pbft = None
-    if backend == RANK_PBFT_BACKEND:
+    if backend in (RANK_PBFT_BACKEND, PROTOCOLS_BACKEND):
         if "rank_pbft" not in sim:
-            raise InputError("simulation", f"missing fields: rank_pbft (required by {RANK_PBFT_BACKEND})")
+            raise InputError("simulation", f"missing fields: rank_pbft (required by {backend})")
         raw = record(sim["rank_pbft"], "simulation.rank_pbft", RANK_PBFT_FIELDS)
         values = {name: integer(raw[name], f"simulation.rank_pbft.{name}") for name in RANK_PBFT_FIELDS}
         if values["view_timeout_ms"] < 1:
             raise InputError("simulation.rank_pbft.view_timeout_ms", "expected integer >= 1")
         rank_pbft = RankPbftSettings(**values)
     elif "rank_pbft" in sim:
-        raise InputError("simulation.rank_pbft", f"only used with agreement_backend {RANK_PBFT_BACKEND}")
+        raise InputError("simulation.rank_pbft",
+                         f"only used with agreement_backend {RANK_PBFT_BACKEND} or {PROTOCOLS_BACKEND}")
+    propose_amend_rate = None
+    if backend == PROTOCOLS_BACKEND:
+        if "propose_amend_rate" not in sim:
+            raise InputError("simulation", f"missing fields: propose_amend_rate (required by {PROTOCOLS_BACKEND})")
+        raw = record(sim["propose_amend_rate"], "simulation.propose_amend_rate", PROPOSE_AMEND_RATE_FIELDS)
+        values = {name: integer(raw[name], f"simulation.propose_amend_rate.{name}")
+                  for name in PROPOSE_AMEND_RATE_FIELDS}
+        for name in ("leader_wait_ms", "ballot_wait_ms", "ranking_wait_ms", "store_wait_ms"):
+            if values[name] < 1:
+                raise InputError(f"simulation.propose_amend_rate.{name}", "expected integer >= 1")
+        propose_amend_rate = ProposeAmendRateSettings(**values)
+    elif "propose_amend_rate" in sim:
+        raise InputError("simulation.propose_amend_rate", f"only used with agreement_backend {PROTOCOLS_BACKEND}")
 
     durations = []
     for i, raw in enumerate(array(sim.get("execution_ms", []), "simulation.execution_ms")):
@@ -404,6 +420,7 @@ def parse_simulation(data) -> SimulationInput:
         tuple(sorted(faults, key=lambda f: f.fault_id)),
         _latency_model(sim["latency_model"], snapshot) if "latency_model" in sim else None,
         rank_pbft,
+        propose_amend_rate,
     )
 
 

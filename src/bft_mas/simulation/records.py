@@ -8,8 +8,10 @@ from typing import Any
 from bft_mas.domain import Mode, PlanningSnapshot, stable_id, to_data
 
 MESSAGE_TYPES = ("request", "result", "completion", "decision", "cancel")
-# Messages of the `rank-pbft-sim-v1` backend (DESIGN.md section 9.7): between members, and replies to the client.
-PROTOCOL_TYPES = ("output", "ranking", "pre_prepare", "prepare", "commit", "view_change", "new_view", "reply")
+# Messages of the protocol backends: rank, then agree (DESIGN.md section 9.7) between members, and replies to the
+# client; then propose, amend, rate (section 9.8, `protocols-sim-v1` only) between members.
+PROTOCOL_TYPES = ("output", "ranking", "pre_prepare", "prepare", "commit", "view_change", "new_view", "reply",
+                  "ballot", "verdict", "version", "rank_request", "store", "ack", "decided", "takeover")
 CLAIMABLE = ("task_id", "task_version", "attempt_id", "epoch", "input_digest", "result_policy",
              "agreement_backend", "sender", "output_digest")
 
@@ -144,6 +146,17 @@ class RankPbftSettings:
     view_timeout_ms: int     # view v's timer is this times 2^v
 
 
+@dataclass(frozen=True)
+class ProposeAmendRateSettings:
+    """The CFT protocol of the `protocols-sim-v1` backend, in milliseconds (DESIGN.md section 9.8, DEC-98)."""
+    check_ms: int            # a follower's check of the leader's output, with its own version if it rejects
+    ranking_ms: int          # a member's ranking of the versions in an amendment round
+    leader_wait_ms: int      # how long a follower waits for the first message of a view's leader
+    ballot_wait_ms: int      # the ballot's time limit, and a follower's wait after its vote
+    ranking_wait_ms: int     # the ranking's time limit, and a follower's wait after its ranking
+    store_wait_ms: int       # a follower's wait for the decided notice after its acknowledgement
+
+
 # Stochastic latency (DECISIONS DEC-38).
 
 @dataclass(frozen=True)
@@ -193,6 +206,7 @@ class SimulationInput:
     faults: tuple[Fault, ...]
     latency_model: LatencyModel | None = None
     rank_pbft: RankPbftSettings | None = None
+    propose_amend_rate: ProposeAmendRateSettings | None = None
 
     def normalized(self) -> dict:
         """Everything but the planning scenario, which is identified by its snapshot ID."""
@@ -209,6 +223,7 @@ class SimulationInput:
                 # Only present when used, so that deterministic inputs keep their identities.
                 **({"latency_model": to_data(self.latency_model)} if self.latency_model else {}),
                 **({"rank_pbft": to_data(self.rank_pbft)} if self.rank_pbft else {}),
+                **({"propose_amend_rate": to_data(self.propose_amend_rate)} if self.propose_amend_rate else {}),
             },
         }
 

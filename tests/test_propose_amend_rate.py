@@ -137,7 +137,7 @@ def test_vote_passes_with_f_approvals():
     assert net.client.how["how"] == "vote" and net.client.how["view"] == 0
     # only the leader runs the task; the followers check it
     assert net.runs == Counter({"a1": 1}) and net.checks == Counter({"a2": 1, "a3": 1})
-    # 6n - 4 messages with the dispatch (n): ballot, reply, store, acknowledgement, decided notice per follower, and the reply
+    # 6n - 4 messages with the dispatch (n): ballot, verdict, store, acknowledgement, decided notice per follower, and the reply
     assert sum(net.sent.values()) + 3 == 6 * 3 - 4
     assert set(net.decided) == set(net.ids)
     # the run, a hop, the check, a hop (the first approval), then the store and its acknowledgement, then the reply
@@ -193,7 +193,7 @@ def test_one_approval_and_one_rejection_pass_at_f_1():
 
 def test_time_limit_without_rejection_takes_the_output_and_reports_silence():
     # both followers' replies are lost; the leader takes its own output at the ballot's time limit
-    net = Net(f=1, delay=lambda kind, s, r: None if kind == "reply" and r != "client" else 1_000).run()
+    net = Net(f=1, delay=lambda kind, s, r: None if kind == "verdict" else 1_000).run()
     assert net.answer == d_of("right")
     assert net.client.how["how"] == "time_limit" and net.client.how["silent"] == ["a2", "a3"]
 
