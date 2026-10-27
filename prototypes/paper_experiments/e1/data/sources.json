@@ -1,0 +1,26 @@
+{
+ "downloaded": "2026-10-23T17:43:13+00:00",
+ "gsm8k": {
+  "license": "MIT",
+  "rows": 1319,
+  "sha256": "3730d312f6e3440559ace48831e51066acaca737f6eabec99bccb9e4b3c39d14",
+  "url": "https://raw.githubusercontent.com/openai/grade-school-math/master/grade_school_math/data/test.jsonl"
+ },
+ "humaneval": {
+  "license": "MIT",
+  "rows": 164,
+  "sha256": "b796127e635a67f93fb35c04f4cb03cf06f38c8072ee7cee8833d7bee06979ef",
+  "url": "https://github.com/openai/human-eval/raw/master/data/HumanEval.jsonl.gz"
+ },
+ "main": 100,
+ "mmlu": {
+  "license": "MIT",
+  "order": "test CSV files by name, rows in file order",
+  "rows": 14042,
+  "sha256": "bec563ba4bac1d6aaf04141cd7d1605d7a5ca833e38f994051e818489592989b",
+  "subjects": 57,
+  "url": "https://people.eecs.berkeley.edu/~hendrycks/data.tar"
+ },
+ "per_benchmark": 120,
+ "seed": 20261023
+}

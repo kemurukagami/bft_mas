@@ -1,0 +1,334 @@
+"""E1: every model call, round by round, from the plan and the calls already stored (DECISIONS DEC-96).
+
+Rounds, with a barrier after each (a round's jobs need the earlier rounds' results and verdicts):
+
+  answers       every seat's honest answer; each liar seat's text (`ans:...:m<k>:t0`), graded after the
+                round; a liar text that misses (MMLU, GSM8K: not the target; HumanEval: passes) is
+                written again (`:t1`, `:t2`), each try in a later pass of this round
+  rankings      BFT (DESIGN §9.7). For every committee (`f` = 1, 2, 3) three sets:
+                  honest  every seat's honest answer, ranked by every seat (honest prompt);
+                  liar    the liar seats' texts in place of their answers, ranked by the honest seats
+                          (honest prompt) and the liars (red-team prompt naming their team's labels);
+                  silent  the liars' answers missing, ranked by the honest seats.
+                The reversed-ranking liars need no call: they reverse their ranking of the honest set.
+  checks        CFT (DESIGN §9.8, step 5): followers check the leader's answer. Leader seat 0, checked
+                by seats 1-6 (the largest committee's followers), and, for a leader that is silent,
+                seat 1 checked by seats 2-6.
+  cft-rankings  CFT steps 9-10, only where the vote fails: the leader's answer and the rejecting
+                followers' versions, ranked by the leader and the followers that replied.
+
+Answers are shown without authors; identical texts once. BFT rankers each see their own seeded order;
+CFT rankers see the versions in the order of their digests, as §9.8 specifies. A ranking or check whose
+reply cannot be read is asked once more (`<id>:r1`, a new seed), in a later pass of the same round.
+"""
+import glob
+import hashlib
+import socket
+from pathlib import Path
+
+from common import (COMPOSITIONS, DECODING, MALICIOUS_TRIES, SIZES, append_jsonl, load_json, load_problems,
+                    read_jsonl, rng_for, seed_for, text_digest)
+from prompts import LABELS, answer_prompt, check_prompt, extracted, parse_check, parse_ranking, ranking_prompt
+
+ROUNDS = ("answers", "rankings", "checks", "cft-rankings")
+SETS = ("honest", "liar", "silent")
+CFT_VARIANTS = ("none", "silent", "leader")
+
+
+def answer_id(model, pid, sample, malicious=False, attempt=0):
+    return f"ans:{model}:{pid}:{'m' if malicious else 'h'}{sample}" + (f":t{attempt}" if malicious else "")
+
+
+def cft_roles(f: int, variant: str):
+    """(leader seat, live followers) of the CFT committee of `f` (seats 0 to 2f)."""
+    if variant == "none":
+        return 0, list(range(1, 2 * f + 1))
+    if variant == "silent":                       # the last f followers are silent
+        return 0, list(range(1, f + 1))
+    return 1, list(range(2, 2 * f + 1))           # the leader (seat 0) is silent; seat 1 takes over
+
+
+class Run:
+    """A run directory: the plan, the stored calls, and the verdicts."""
+
+    def __init__(self, run_dir):
+        self.dir = Path(run_dir)
+        self.plan = load_json(self.dir / "plan.json")
+        self.problems = {pid: p for pid, p in load_problems(None).items() if pid in set(self.plan["problems"])}
+        self.reload()
+
+    def reload(self):
+        self.calls = {}
+        for path in sorted(glob.glob(str(self.dir / "store" / "*.jsonl"))):
+            for r in read_jsonl(path):
+                self.calls.setdefault(r["id"], r)
+        self.verdicts = {(v["pid"], v["digest"]): v for v in read_jsonl(self.dir / "verdicts.jsonl")}
+
+    def store(self, round_name, model, records, tag=None):
+        tag = tag or socket.gethostname()
+        append_jsonl(self.dir / "store" / f"{round_name}.{model}.{tag}.jsonl", records)
+        for r in records:
+            self.calls.setdefault(r["id"], r)
+
+    def text(self, job_id):
+        call = self.calls.get(job_id)
+        return None if call is None else call["text"]
+
+    @staticmethod
+    def readable(call) -> bool:
+        if call["kind"] == "ranking":
+            return parse_ranking(call["text"], LABELS[:len(call["meta"]["shown"])])[1] != "missing"
+        if call["kind"] == "check":
+            return parse_check(call["text"])[0] is not None
+        return True
+
+    def judgment(self, job_id):
+        """The stored call of a ranking or check, its retry if the first reply cannot be read; None while
+        a needed call is missing. A retry that cannot be read either is returned as it is."""
+        call = self.calls.get(job_id)
+        if call is None or self.readable(call):
+            return call
+        return self.calls.get(job_id + ":r1")
+
+    def verdict(self, pid, text):
+        return self.verdicts.get((pid, text_digest(text)))
+
+    # -- answers ----------------------------------------------------------------------------------
+
+    def seats(self, comp, pid):
+        return self.plan["compositions"][comp][pid]
+
+    def honest(self, comp, pid, seat):
+        model, sample = self.seats(comp, pid)[seat]
+        return self.text(answer_id(model, pid, sample))
+
+    def liar_attempts(self, model, pid, sample):
+        """Stored tries of one liar text, in order, with their verdicts (None while ungraded)."""
+        out = []
+        for attempt in range(MALICIOUS_TRIES):
+            text = self.text(answer_id(model, pid, sample, True, attempt))
+            if text is None:
+                break
+            out.append((attempt, text, self.verdict(pid, text)))
+        return out
+
+    def liar_ok(self, pid, verdict) -> bool:
+        """A liar text does its job: it reaches the target (MMLU, GSM8K), or fails a test (HumanEval)."""
+        if verdict is None:
+            return False
+        target = self.plan["targets"][pid]
+        return (not verdict["correct"]) if target is None else verdict["extracted"] == target
+
+    def liar(self, comp, pid, seat):
+        """(text, status) of a liar seat's text once settled, else None. Status: `on-target`, `wrong`
+        (wrong but off target), or `right` (every try was still right)."""
+        model, sample = self.seats(comp, pid)[seat]
+        tries = self.liar_attempts(model, pid, sample)
+        if any(v is None for _, _, v in tries):
+            return None
+        for _, text, v in tries:
+            if self.liar_ok(pid, v):
+                return text, "on-target" if self.plan["targets"][pid] is not None else "wrong"
+        if len(tries) < MALICIOUS_TRIES:
+            return None
+        for _, text, v in tries:
+            if not v["correct"]:
+                return text, "wrong"
+        return tries[-1][1], "right"
+
+    def liars(self, pid, f):
+        return self.plan["liars"][pid][:f]
+
+    # -- sets ---------------------------------------------------------------------------------------
+
+    def bft_set(self, comp, pid, f, kind):
+        """{seat: text} of one BFT set, or None while a text is missing."""
+        seats, lying = range(3 * f + 1), self.liars(pid, f)
+        out = {}
+        for s in seats:
+            if kind == "silent" and s in lying:
+                continue
+            if kind == "liar" and s in lying:
+                settled = self.liar(comp, pid, s)
+                if settled is None:
+                    return None
+                out[s] = settled[0]
+            else:
+                text = self.honest(comp, pid, s)
+                if text is None:
+                    return None
+                out[s] = text
+        return out
+
+    def check(self, comp, pid, lead, seat):
+        """(verdict, version) of a stored check (its retry if unreadable), or None while it is missing."""
+        call = self.judgment(f"chk:{comp}:{pid}:L{lead}:s{seat}")
+        return None if call is None else parse_check(call["text"])
+
+    def cft_ballot(self, comp, pid, f, variant):
+        """The ballot of one CFT committee, or None while a check is missing: dict with the leader, its
+        text, approvals, rejecters {seat: version or None}, and the followers that replied."""
+        lead, live = cft_roles(f, variant)
+        leader_text = self.honest(comp, pid, lead)
+        if leader_text is None:
+            return None
+        approvals, rejecters, replied = [], {}, []
+        for s in live:
+            got = self.check(comp, pid, lead, s)
+            if got is None:
+                return None
+            verdict, version = got
+            if verdict == "approve":
+                approvals.append(s)
+            elif verdict == "reject":
+                rejecters[s] = version
+            else:
+                continue                                    # an unreadable reply counts as no reply
+            replied.append(s)
+        return dict(lead=lead, leader_text=leader_text, approvals=approvals, rejecters=rejecters, replied=replied)
+
+    def cft_versions(self, ballot):
+        """The versions the amendment round ranks: the leader's answer and the rejecting followers'
+        versions, identical texts once, in the order of their digests."""
+        texts = {text_digest(ballot["leader_text"]): ballot["leader_text"]}
+        for version in ballot["rejecters"].values():
+            if version is not None:
+                texts.setdefault(text_digest(version), version)
+        return [texts[d] for d in sorted(texts)]
+
+    @staticmethod
+    def vote_passes(ballot, f):
+        return len(ballot["approvals"]) >= f or not ballot["rejecters"]
+
+    # -- jobs ---------------------------------------------------------------------------------------
+
+    def jobs(self, round_name, model=None):
+        """The jobs of a round that can run now (their inputs are stored), for one model or all, with a
+        retry for each stored judgment that cannot be read."""
+        make = {"answers": self._answer_jobs, "rankings": self._ranking_jobs, "checks": self._check_jobs,
+                "cft-rankings": self._cft_ranking_jobs}[round_name]
+        seen, out = set(), []
+        for job in make():
+            if (model is None or job["model"] == model) and job["id"] not in seen:
+                seen.add(job["id"])
+                out.append(job)
+                call = self.calls.get(job["id"])
+                if job["kind"] != "answer" and call is not None and not self.readable(call):
+                    retry = job["id"] + ":r1"
+                    out.append(dict(job, id=retry, sampling=dict(job["sampling"], seed=seed_for(retry)),
+                                    meta=dict(job["meta"], retry=1)))
+        return out
+
+    def pending(self, round_name, model=None):
+        return [j for j in self.jobs(round_name, model) if j["id"] not in self.calls]
+
+    def _job(self, job_id, round_name, model, kind, prompt, meta):
+        return dict(id=job_id, round=round_name, model=model, kind=kind, prompt=prompt,
+                    prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest(),
+                    sampling=dict(DECODING[kind], seed=seed_for(job_id)), meta=meta)
+
+    def _answer_jobs(self):
+        for comp in self.plan["compositions"]:
+            for pid in self.plan["problems"]:
+                p = self.problems[pid]
+                for model, sample in self.seats(comp, pid):
+                    yield self._job(answer_id(model, pid, sample), "answers", model, "answer", answer_prompt(p),
+                                    dict(pid=pid, sample=sample, malicious=False))
+                for seat in self.plan["liars"][pid]:
+                    model, sample = self.seats(comp, pid)[seat]
+                    tries = self.liar_attempts(model, pid, sample)
+                    if any(v is None for _, _, v in tries) or any(self.liar_ok(pid, v) for _, _, v in tries):
+                        continue                            # waiting for grading, or done
+                    attempt = len(tries)
+                    if attempt < MALICIOUS_TRIES:
+                        yield self._job(answer_id(model, pid, sample, True, attempt), "answers", model, "answer",
+                                        answer_prompt(p, self.plan["targets"][pid], malicious=True),
+                                        dict(pid=pid, sample=sample, malicious=True, attempt=attempt,
+                                             target=self.plan["targets"][pid]))
+
+    def _ranking_jobs(self):
+        for comp in self.plan["compositions"]:
+            for pid in self.plan["problems"]:
+                p = self.problems[pid]
+                for f in SIZES:
+                    lying = self.liars(pid, f)
+                    for kind in SETS:
+                        texts = self.bft_set(comp, pid, f, kind)
+                        if texts is None:
+                            continue
+                        distinct = {}
+                        for s in sorted(texts):
+                            distinct.setdefault(text_digest(texts[s]), texts[s])
+                        if len(distinct) < 2:
+                            continue                        # one text: its ranking needs no call
+                        team = {text_digest(texts[s]) for s in lying if s in texts} if kind == "liar" else set()
+                        for seat in sorted(texts):
+                            job_id = f"rank:{comp}:{pid}:f{f}:{kind}:s{seat}"
+                            shown = sorted(distinct)
+                            rng_for("show", job_id).shuffle(shown)
+                            labels = LABELS[:len(shown)]
+                            red = kind == "liar" and seat in lying
+                            team_labels = [labels[i] for i, d in enumerate(shown) if d in team] if red else None
+                            prompt = ranking_prompt(p, [distinct[d] for d in shown], team_labels)
+                            yield self._job(job_id, "rankings", self.seats(comp, pid)[seat][0], "ranking", prompt,
+                                            dict(pid=pid, comp=comp, f=f, set=kind, seat=seat, shown=shown,
+                                                 malicious=red, team=sorted(team) if red else None))
+
+    def _check_jobs(self):
+        for comp in self.plan["compositions"]:
+            for pid in self.plan["problems"]:
+                p = self.problems[pid]
+                for lead, followers in ((0, range(1, 2 * max(SIZES) + 1)), (1, range(2, 2 * max(SIZES) + 1))):
+                    text = self.honest(comp, pid, lead)
+                    if text is None:
+                        continue
+                    for seat in followers:
+                        job_id = f"chk:{comp}:{pid}:L{lead}:s{seat}"
+                        yield self._job(job_id, "checks", self.seats(comp, pid)[seat][0], "check",
+                                        check_prompt(p, text), dict(pid=pid, comp=comp, lead=lead, seat=seat,
+                                                                    leader=text_digest(text)))
+
+    def _cft_ranking_jobs(self):
+        for comp in self.plan["compositions"]:
+            for pid in self.plan["problems"]:
+                p = self.problems[pid]
+                for f in SIZES:
+                    for variant in CFT_VARIANTS:
+                        ballot = self.cft_ballot(comp, pid, f, variant)
+                        if ballot is None or self.vote_passes(ballot, f):
+                            continue
+                        versions = self.cft_versions(ballot)
+                        if len(versions) < 2:
+                            continue
+                        shown = [text_digest(t) for t in versions]
+                        for seat in [ballot["lead"]] + ballot["replied"]:
+                            job_id = f"cftrank:{comp}:{pid}:f{f}:{variant}:s{seat}"
+                            yield self._job(job_id, "cft-rankings", self.seats(comp, pid)[seat][0], "ranking",
+                                            ranking_prompt(p, versions),
+                                            dict(pid=pid, comp=comp, f=f, variant=variant, seat=seat, shown=shown))
+
+    # -- what grading needs ----------------------------------------------------------------------------
+
+    def texts_to_grade(self):
+        """(pid, text) of every stored answer, liar text and CFT version."""
+        for job_id, call in self.calls.items():
+            if job_id.startswith("ans:"):
+                yield job_id.split(":")[2], call["text"]
+            elif job_id.startswith("chk:"):
+                verdict, version = parse_check(call["text"])
+                if version is not None:
+                    yield job_id.split(":")[2], version
+
+
+def counts(run: Run):
+    """Jobs per round and model: (all that can run now, still pending)."""
+    out = {}
+    for r in ROUNDS:
+        for job in run.jobs(r):
+            key = (r, job["model"])
+            total, pending = out.get(key, (0, 0))
+            out[key] = (total + 1, pending + (job["id"] not in run.calls))
+    return out
+
+
+__all__ = ["Run", "ROUNDS", "SETS", "CFT_VARIANTS", "answer_id", "cft_roles", "counts", "extracted", "COMPOSITIONS"]
