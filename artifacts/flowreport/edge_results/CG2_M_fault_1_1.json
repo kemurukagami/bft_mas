@@ -1,0 +1,2 @@
+{"tier": "M", "family": "fault", "level": 2, "seed": 1, "planner": 1078549, "planner_status": "PLANNED", "flow_repair": 988056, "seeded": 988056, "rounds": 23, "converged": false, "bound": 940064.5723497396, "cg_seconds": 155.7215562518686, "pool": 20357, "lp": 956345.4381006876, "colgen": 988056, "colgen_status": "timelimit", "colgen_gap": 0.03317160175098208, "final_seconds": 90.79263286292553}
+

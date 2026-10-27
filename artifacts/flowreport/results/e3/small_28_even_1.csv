@@ -1,0 +1,8 @@
+kind,agents,task_percent,tasks,distribution,width_km,seed,regions,method,status,detail,served,served_alone,planned_cost,reference_same_tasks,seconds,e3_cost,load_1min
+small,28,20,6,even,150,1,20,optimum,GENERATION_LIMIT,,0,,,,0.001,,6.94
+small,28,20,6,even,150,1,20,planner,PLANNED,,6,,52558,,0.056,52558,6.94
+small,28,20,6,even,150,1,20,first flow,PLANNED,repaired 0,6,6,50325,,0.006,,6.94
+small,28,20,6,even,150,1,20,leader-region flow,PLANNED,solves [4],6,6,50270,,0.021,,6.94
+small,28,20,6,even,150,1,20,seeded ILP,PLANNED,OPTIMAL,6,,50270,,0.086,,6.94
+small,28,20,6,even,150,1,20,cheapest-anywhere,RULE,,6,,53386,,0.001,,6.94
+small,28,20,6,even,150,1,20,cheapest-in-region,RULE,,2,,1813,,0.001,,6.94

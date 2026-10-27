@@ -1,0 +1,1320 @@
+{
+ "S_status": {
+  "INFEASIBLE": 179,
+  "PLANNED": 741
+ },
+ "S_overall": {
+  "feasible": 741,
+  "common": 724,
+  "methods": {
+   "planner": {
+    "plans": 728,
+    "optimal": 10,
+    "above": 4.67363056868482,
+    "n": 724
+   },
+   "first": {
+    "plans": 589,
+    "optimal": 154,
+    "above": 3.0291661383110022,
+    "n": 584
+   },
+   "fair": {
+    "plans": 728,
+    "optimal": 249,
+    "above": 0.8566964246079806,
+    "n": 724
+   },
+   "seeded": {
+    "plans": 732,
+    "optimal": 270,
+    "above": 0.4206261910284911,
+    "n": 724
+   }
+  },
+  "fair_cheaper": 663
+ },
+ "S_by_case": [
+  {
+   "label": "E2-like (all settings at E2's values)",
+   "planner": {
+    "plans": 19,
+    "feasible": 19,
+    "above": 4.681177871976572,
+    "optimal": 0
+   },
+   "first": {
+    "plans": 15,
+    "feasible": 19,
+    "above": 2.0824523090859484,
+    "optimal": 0
+   },
+   "fair": {
+    "plans": 19,
+    "feasible": 19,
+    "above": 0.48388971788607155,
+    "optimal": 2
+   },
+   "seeded": {
+    "plans": 19,
+    "feasible": 19,
+    "above": 0.35538144251774256,
+    "optimal": 2
+   }
+  },
+  {
+   "label": "Messages free",
+   "planner": {
+    "plans": 19,
+    "feasible": 19,
+    "above": 4.7226354067266625,
+    "optimal": 0
+   },
+   "first": {
+    "plans": 16,
+    "feasible": 19,
+    "above": 1.2679527892147866,
+    "optimal": 8
+   },
+   "fair": {
+    "plans": 19,
+    "feasible": 19,
+    "above": 0.15479707534832474,
+    "optimal": 12
+   },
+   "seeded": {
+    "plans": 19,
+    "feasible": 19,
+    "above": 0.10110940373632665,
+    "optimal": 13
+   }
+  },
+  {
+   "label": "Message prices \u00d710",
+   "planner": {
+    "plans": 19,
+    "feasible": 19,
+    "above": 4.266410534716393,
+    "optimal": 0
+   },
+   "first": {
+    "plans": 15,
+    "feasible": 19,
+    "above": 8.44081073943319,
+    "optimal": 0
+   },
+   "fair": {
+    "plans": 19,
+    "feasible": 19,
+    "above": 1.087404871494615,
+    "optimal": 4
+   },
+   "seeded": {
+    "plans": 19,
+    "feasible": 19,
+    "above": 0.7518228171351095,
+    "optimal": 5
+   }
+  },
+  {
+   "label": "Message prices \u00d7100",
+   "planner": {
+    "plans": 19,
+    "feasible": 19,
+    "above": 1.4622167574931095,
+    "optimal": 4
+   },
+   "first": {
+    "plans": 15,
+    "feasible": 19,
+    "above": 33.43344773083538,
+    "optimal": 0
+   },
+   "fair": {
+    "plans": 19,
+    "feasible": 19,
+    "above": 3.092376839998283,
+    "optimal": 1
+   },
+   "seeded": {
+    "plans": 19,
+    "feasible": 19,
+    "above": 0.4049538070961066,
+    "optimal": 7
+   }
+  },
+  {
+   "label": "Message prices \u00d71000",
+   "planner": {
+    "plans": 19,
+    "feasible": 19,
+    "above": 1.599442615406152,
+    "optimal": 4
+   },
+   "first": {
+    "plans": 15,
+    "feasible": 19,
+    "above": 37.92188079504072,
+    "optimal": 0
+   },
+   "fair": {
+    "plans": 19,
+    "feasible": 19,
+    "above": 4.082838416321558,
+    "optimal": 3
+   },
+   "seeded": {
+    "plans": 19,
+    "feasible": 19,
+    "above": 0.9052873413162765,
+    "optimal": 6
+   }
+  },
+  {
+   "label": "Deadlines 1.1\u00d7 P90",
+   "planner": {
+    "plans": 15,
+    "feasible": 15,
+    "above": 2.9227472376822425,
+    "optimal": 0
+   },
+   "first": {
+    "plans": 9,
+    "feasible": 15,
+    "above": 1.7702749331040508,
+    "optimal": 1
+   },
+   "fair": {
+    "plans": 14,
+    "feasible": 15,
+    "above": 1.592467133409075,
+    "optimal": 1
+   },
+   "seeded": {
+    "plans": 15,
+    "feasible": 15,
+    "above": 1.032315411002509,
+    "optimal": 2
+   }
+  },
+  {
+   "label": "Deadlines 1.15\u00d7 P90",
+   "planner": {
+    "plans": 20,
+    "feasible": 20,
+    "above": 3.930509681624429,
+    "optimal": 0
+   },
+   "first": {
+    "plans": 18,
+    "feasible": 20,
+    "above": 2.0741398123383283,
+    "optimal": 0
+   },
+   "fair": {
+    "plans": 20,
+    "feasible": 20,
+    "above": 0.9893017214122246,
+    "optimal": 3
+   },
+   "seeded": {
+    "plans": 20,
+    "feasible": 20,
+    "above": 0.8600978362711241,
+    "optimal": 3
+   }
+  },
+  {
+   "label": "Budgets 1.5\u20132\u00d7 the cheapest committee",
+   "planner": {
+    "plans": 15,
+    "feasible": 26,
+    "above": 4.174304175768853,
+    "optimal": 0
+   },
+   "first": {
+    "plans": 4,
+    "feasible": 26,
+    "above": 0.8461605054950139,
+    "optimal": 0
+   },
+   "fair": {
+    "plans": 15,
+    "feasible": 26,
+    "above": 0.5525848230615852,
+    "optimal": 0
+   },
+   "seeded": {
+    "plans": 17,
+    "feasible": 26,
+    "above": 1.4593960984941634,
+    "optimal": 0
+   }
+  },
+  {
+   "label": "Budgets 3\u00d7",
+   "planner": {
+    "plans": 19,
+    "feasible": 19,
+    "above": 4.726435289126236,
+    "optimal": 0
+   },
+   "first": {
+    "plans": 11,
+    "feasible": 19,
+    "above": 2.2884483629220354,
+    "optimal": 0
+   },
+   "fair": {
+    "plans": 19,
+    "feasible": 19,
+    "above": 0.5152727119612401,
+    "optimal": 2
+   },
+   "seeded": {
+    "plans": 19,
+    "feasible": 19,
+    "above": 0.3752379949187587,
+    "optimal": 2
+   }
+  },
+  {
+   "label": "CFT or BFT allowed, all agents support CFT",
+   "planner": {
+    "plans": 20,
+    "feasible": 20,
+    "above": 5.573840214612202,
+    "optimal": 0
+   },
+   "first": {
+    "plans": 19,
+    "feasible": 20,
+    "above": 1.3921254157786467,
+    "optimal": 0
+   },
+   "fair": {
+    "plans": 20,
+    "feasible": 20,
+    "above": 0.5155770867729259,
+    "optimal": 6
+   },
+   "seeded": {
+    "plans": 20,
+    "feasible": 20,
+    "above": 0.37086256839135245,
+    "optimal": 6
+   }
+  },
+  {
+   "label": "CFT or BFT allowed, 50% of agents support CFT",
+   "planner": {
+    "plans": 17,
+    "feasible": 17,
+    "above": 4.437522522377106,
+    "optimal": 1
+   },
+   "first": {
+    "plans": 7,
+    "feasible": 17,
+    "above": 10.063416368434616,
+    "optimal": 1
+   },
+   "fair": {
+    "plans": 17,
+    "feasible": 17,
+    "above": 7.813700100959532,
+    "optimal": 0
+   },
+   "seeded": {
+    "plans": 17,
+    "feasible": 17,
+    "above": 1.4654308603127402,
+    "optimal": 2
+   }
+  },
+  {
+   "label": "CFT or BFT allowed, 25% of agents support CFT",
+   "planner": {
+    "plans": 17,
+    "feasible": 17,
+    "above": 8.558235913757473,
+    "optimal": 0
+   },
+   "first": {
+    "plans": 7,
+    "feasible": 17,
+    "above": 0.3612087433463085,
+    "optimal": 3
+   },
+   "fair": {
+    "plans": 17,
+    "feasible": 17,
+    "above": 5.344227510484973,
+    "optimal": 0
+   },
+   "seeded": {
+    "plans": 17,
+    "feasible": 17,
+    "above": 3.521849861781297,
+    "optimal": 0
+   }
+  },
+  {
+   "label": "Members needed = 90% of free slots",
+   "planner": {
+    "plans": 19,
+    "feasible": 19,
+    "above": 5.34459629626326,
+    "optimal": 0
+   },
+   "first": {
+    "plans": 9,
+    "feasible": 19,
+    "above": 1.1758627481631923,
+    "optimal": 0
+   },
+   "fair": {
+    "plans": 19,
+    "feasible": 19,
+    "above": 0.4657998353169379,
+    "optimal": 4
+   },
+   "seeded": {
+    "plans": 19,
+    "feasible": 19,
+    "above": 0.41985063000212935,
+    "optimal": 4
+   }
+  },
+  {
+   "label": "Members needed = free slots",
+   "planner": {
+    "plans": 18,
+    "feasible": 18,
+    "above": 5.512058952460644,
+    "optimal": 0
+   },
+   "first": {
+    "plans": 6,
+    "feasible": 18,
+    "above": 0.2554346941148977,
+    "optimal": 0
+   },
+   "fair": {
+    "plans": 18,
+    "feasible": 18,
+    "above": 0.856014945221997,
+    "optimal": 4
+   },
+   "seeded": {
+    "plans": 18,
+    "feasible": 18,
+    "above": 0.5668598170199922,
+    "optimal": 4
+   }
+  },
+  {
+   "label": "Fault tolerance f = 1 only",
+   "planner": {
+    "plans": 20,
+    "feasible": 20,
+    "above": 7.451858343975559,
+    "optimal": 0
+   },
+   "first": {
+    "plans": 10,
+    "feasible": 20,
+    "above": 1.1746633189038924,
+    "optimal": 1
+   },
+   "fair": {
+    "plans": 20,
+    "feasible": 20,
+    "above": 0.2804996031073703,
+    "optimal": 3
+   },
+   "seeded": {
+    "plans": 20,
+    "feasible": 20,
+    "above": 0.24828113734401192,
+    "optimal": 4
+   }
+  },
+  {
+   "label": "f = 3 only (10 members)",
+   "planner": {
+    "plans": 13,
+    "feasible": 15,
+    "above": 3.565180111767209,
+    "optimal": 0
+   },
+   "first": {
+    "plans": 15,
+    "feasible": 15,
+    "above": 0.42745976130060226,
+    "optimal": 2
+   },
+   "fair": {
+    "plans": 15,
+    "feasible": 15,
+    "above": 0.07793596651827883,
+    "optimal": 10
+   },
+   "seeded": {
+    "plans": 15,
+    "feasible": 15,
+    "above": 0.07793596651827883,
+    "optimal": 10
+   }
+  },
+  {
+   "label": "Skills held by 40% of agents",
+   "planner": {
+    "plans": 5,
+    "feasible": 5,
+    "above": 1.0343868809215317,
+    "optimal": 0
+   },
+   "first": {
+    "plans": 4,
+    "feasible": 5,
+    "above": 0.1280184650630345,
+    "optimal": 2
+   },
+   "fair": {
+    "plans": 5,
+    "feasible": 5,
+    "above": 1.0555446691993176,
+    "optimal": 3
+   },
+   "seeded": {
+    "plans": 5,
+    "feasible": 5,
+    "above": 0.008568710559555548,
+    "optimal": 3
+   }
+  },
+  {
+   "label": "Two regions",
+   "planner": {
+    "plans": 18,
+    "feasible": 18,
+    "above": 6.207067005701485,
+    "optimal": 0
+   },
+   "first": {
+    "plans": 18,
+    "feasible": 18,
+    "above": 1.6313265004080355,
+    "optimal": 0
+   },
+   "fair": {
+    "plans": 18,
+    "feasible": 18,
+    "above": 0.17246214103433397,
+    "optimal": 8
+   },
+   "seeded": {
+    "plans": 18,
+    "feasible": 18,
+    "above": 0.17246214103433397,
+    "optimal": 8
+   }
+  },
+  {
+   "label": "Ties: one region, equal prices",
+   "planner": {
+    "plans": 100,
+    "feasible": 100,
+    "above": 5.313622015542494,
+    "optimal": 0
+   },
+   "first": {
+    "plans": 100,
+    "feasible": 100,
+    "above": 0.0,
+    "optimal": 100
+   },
+   "fair": {
+    "plans": 100,
+    "feasible": 100,
+    "above": 0.0,
+    "optimal": 100
+   },
+   "seeded": {
+    "plans": 100,
+    "feasible": 100,
+    "above": 0.0,
+    "optimal": 100
+   }
+  }
+ ],
+ "S_infeasible": [
+  {
+   "label": "Slots 5% short of members needed",
+   "infeasible": 20,
+   "strict": 20,
+   "planner": 2
+  },
+  {
+   "label": "Deadlines at 1.0\u00d7 P90",
+   "infeasible": 20,
+   "strict": 20,
+   "planner": 20
+  },
+  {
+   "label": "Deadlines at 1.05\u00d7 P90",
+   "infeasible": 19,
+   "strict": 0,
+   "planner": 19
+  },
+  {
+   "label": "Budgets at the cheapest committee",
+   "infeasible": 20,
+   "strict": 0,
+   "planner": 1
+  }
+ ],
+ "M_by_case": [
+  {
+   "label": "E2-like",
+   "planner_plans": 3,
+   "first": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9360535874634613
+   },
+   "fair": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9250499686788698
+   },
+   "seeded": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9250499686788698
+   }
+  },
+  {
+   "label": "Messages free",
+   "planner_plans": 3,
+   "first": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9490774099606414
+   },
+   "fair": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9365766241812893
+   },
+   "seeded": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9365766241812893
+   }
+  },
+  {
+   "label": "Message prices \u00d710",
+   "planner_plans": 3,
+   "first": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.971740726390652
+   },
+   "fair": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9360475313512292
+   },
+   "seeded": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9360475313512292
+   }
+  },
+  {
+   "label": "Message prices \u00d7100",
+   "planner_plans": 3,
+   "first": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 1.0791754188999059
+   },
+   "fair": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 1.0169197490472488
+   },
+   "seeded": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9985441187952613
+   }
+  },
+  {
+   "label": "Message prices \u00d71000",
+   "planner_plans": 3,
+   "first": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 1.1375501435946085
+   },
+   "fair": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 1.011436663693808
+   },
+   "seeded": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9908280548112112
+   }
+  },
+  {
+   "label": "Deadlines 1.05\u00d7 P90",
+   "planner_plans": 3,
+   "first": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.963095308723379
+   },
+   "fair": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9362511385452655
+   },
+   "seeded": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9353837080930293
+   }
+  },
+  {
+   "label": "Deadlines 1.1\u00d7 P90",
+   "planner_plans": 3,
+   "first": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9391534862120982
+   },
+   "fair": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9232579701230695
+   },
+   "seeded": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9232579701230695
+   }
+  },
+  {
+   "label": "Budgets 5\u00d7",
+   "planner_plans": 3,
+   "first": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9381086189273767
+   },
+   "fair": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.927786017981199
+   },
+   "seeded": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.927786017981199
+   }
+  },
+  {
+   "label": "50% of agents support CFT",
+   "planner_plans": 3,
+   "first": {
+    "plans": 1,
+    "n": 3,
+    "ratio": 0.973889191200151
+   },
+   "fair": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9962920401212236
+   },
+   "seeded": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9762753526481092
+   }
+  },
+  {
+   "label": "25% of agents support CFT",
+   "planner_plans": 3,
+   "first": {
+    "plans": 0,
+    "n": 3,
+    "ratio": null
+   },
+   "fair": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9610291125884673
+   },
+   "seeded": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9610291125884673
+   }
+  },
+  {
+   "label": "Members needed = 95% of free slots",
+   "planner_plans": 3,
+   "first": {
+    "plans": 2,
+    "n": 3,
+    "ratio": 0.9348386337464136
+   },
+   "fair": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9230126375854076
+   },
+   "seeded": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9230126375854076
+   }
+  },
+  {
+   "label": "Members needed = free slots",
+   "planner_plans": 3,
+   "first": {
+    "plans": 1,
+    "n": 3,
+    "ratio": 0.928161952584724
+   },
+   "fair": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9210568023852992
+   },
+   "seeded": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9210568023852992
+   }
+  },
+  {
+   "label": "f = 3 only",
+   "planner_plans": 3,
+   "first": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.915704057439409
+   },
+   "fair": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.897595911976777
+   },
+   "seeded": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.897595911976777
+   }
+  },
+  {
+   "label": "Skills held by 30% of agents",
+   "planner_plans": 3,
+   "first": {
+    "plans": 1,
+    "n": 3,
+    "ratio": 0.9216795761196344
+   },
+   "fair": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9092556867384762
+   },
+   "seeded": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9092556867384762
+   }
+  },
+  {
+   "label": "Agents spread evenly over cities",
+   "planner_plans": 3,
+   "first": {
+    "plans": 2,
+    "n": 3,
+    "ratio": 0.9433131091294805
+   },
+   "fair": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9211414933689155
+   },
+   "seeded": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9211414933689155
+   }
+  },
+  {
+   "label": "Ties: one region, equal prices",
+   "planner_plans": 3,
+   "first": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9592773868255015
+   },
+   "fair": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9592770665599629
+   },
+   "seeded": {
+    "plans": 3,
+    "n": 3,
+    "ratio": 0.9592770665599629
+   }
+  }
+ ],
+ "M_none": [
+  "budget 1.0",
+  "budget 1.5",
+  "budget 2.0",
+  "budget 3.0",
+  "capacity 1.05",
+  "deadline 1.0"
+ ],
+ "M_bound": [
+  {
+   "label": "Messages free",
+   "converged": true,
+   "planner": 6.6424764712553985,
+   "first": 1.4554074266061257,
+   "fair": 0.07667428009885402,
+   "seeded": 0.07667428009885402,
+   "colgen": 1.4258176340046669
+  },
+  {
+   "label": "\u00d71",
+   "converged": true,
+   "planner": 8.391036509375272,
+   "first": 0.5450876678635419,
+   "fair": 0.32138640836407717,
+   "seeded": 0.32138640836407717,
+   "colgen": 0.5450876678635419
+  },
+  {
+   "label": "\u00d710",
+   "converged": true,
+   "planner": 8.467187780535546,
+   "first": 4.133751077716474,
+   "fair": 1.9799507788163195,
+   "seeded": 1.9799507788163195,
+   "colgen": 0.5838512510000227
+  },
+  {
+   "label": "\u00d7100",
+   "converged": true,
+   "planner": 5.22708102850955,
+   "first": 12.910996484155323,
+   "fair": 6.292236613111424,
+   "seeded": 4.836720569680453,
+   "colgen": 0.7142522123599226
+  },
+  {
+   "label": "\u00d71000",
+   "converged": true,
+   "planner": 4.565046810867601,
+   "first": 17.96939219166116,
+   "fair": 5.496923989144298,
+   "seeded": 3.4271227804008486,
+   "colgen": 0.23257686245625742
+  }
+ ],
+ "M_bound_other": {
+  "n": 19,
+  "planner": [
+   3.637547633978122,
+   10.889399367928899
+  ],
+  "fair": [
+   0.03328348849549467,
+   0.37277266587787405
+  ]
+ },
+ "L": [
+  {
+   "label": "Deadlines 1.1\u00d7 P90",
+   "first": {
+    "plans": 1,
+    "n": 1,
+    "ratio": 0.9347166847189782
+   },
+   "fair": {
+    "plans": 1,
+    "n": 1,
+    "ratio": 0.9237185356160589
+   },
+   "seeded": {
+    "plans": 1,
+    "n": 1,
+    "ratio": 0.9237185356160589
+   }
+  },
+  {
+   "label": "Deadlines 2\u00d7 P90",
+   "first": {
+    "plans": 1,
+    "n": 1,
+    "ratio": 0.9289323606621769
+   },
+   "fair": {
+    "plans": 1,
+    "n": 1,
+    "ratio": 0.9274774157968194
+   },
+   "seeded": {
+    "plans": 1,
+    "n": 1,
+    "ratio": 0.9274774157968194
+   }
+  },
+  {
+   "label": "No budgets",
+   "first": {
+    "plans": 1,
+    "n": 1,
+    "ratio": 0.9300585828723613
+   },
+   "fair": {
+    "plans": 1,
+    "n": 1,
+    "ratio": 0.927546721829762
+   },
+   "seeded": {
+    "plans": 1,
+    "n": 1,
+    "ratio": 0.927546721829762
+   }
+  },
+  {
+   "label": "50% of agents support CFT",
+   "first": {
+    "plans": 0,
+    "n": 1,
+    "ratio": null
+   },
+   "fair": {
+    "plans": 1,
+    "n": 1,
+    "ratio": 0.9811490880837733
+   },
+   "seeded": {
+    "plans": 1,
+    "n": 1,
+    "ratio": 0.9730130977885071
+   }
+  },
+  {
+   "label": "Members needed = 95% of free slots",
+   "first": {
+    "plans": 1,
+    "n": 1,
+    "ratio": 0.9207404884942493
+   },
+   "fair": {
+    "plans": 1,
+    "n": 1,
+    "ratio": 0.9177584430842053
+   },
+   "seeded": {
+    "plans": 1,
+    "n": 1,
+    "ratio": 0.9177584430842053
+   }
+  },
+  {
+   "label": "Message prices \u00d7100",
+   "first": {
+    "plans": 1,
+    "n": 1,
+    "ratio": 1.0695359144061236
+   },
+   "fair": {
+    "plans": 1,
+    "n": 1,
+    "ratio": 1.028442271741764
+   },
+   "seeded": {
+    "plans": 1,
+    "n": 1,
+    "ratio": 1.0
+   }
+  },
+  {
+   "label": "f = 2 only",
+   "first": {
+    "plans": 1,
+    "n": 1,
+    "ratio": 0.931009389753163
+   },
+   "fair": {
+    "plans": 1,
+    "n": 1,
+    "ratio": 0.9158087185499025
+   },
+   "seeded": {
+    "plans": 1,
+    "n": 1,
+    "ratio": 0.9158087185499025
+   }
+  },
+  {
+   "label": "Skills held by 40% of agents",
+   "first": {
+    "plans": 1,
+    "n": 1,
+    "ratio": 0.8999608107902115
+   },
+   "fair": {
+    "plans": 1,
+    "n": 1,
+    "ratio": 0.8942504933383167
+   },
+   "seeded": {
+    "plans": 1,
+    "n": 1,
+    "ratio": 0.8942504933383167
+   }
+  },
+  {
+   "label": "One region",
+   "first": {
+    "plans": 1,
+    "n": 1,
+    "ratio": 0.9361706510964845
+   },
+   "fair": {
+    "plans": 1,
+    "n": 1,
+    "ratio": 0.9358860923974542
+   },
+   "seeded": {
+    "plans": 1,
+    "n": 1,
+    "ratio": 0.9358860923974542
+   }
+  },
+  {
+   "label": "Ties: one region, equal prices",
+   "first": {
+    "plans": 0,
+    "n": 1,
+    "ratio": null
+   },
+   "fair": {
+    "plans": 1,
+    "n": 1,
+    "ratio": 0.950399867609515
+   },
+   "seeded": {
+    "plans": 1,
+    "n": 1,
+    "ratio": 0.950399867609515
+   }
+  }
+ ],
+ "T_M": {
+  "planner": {
+   "median": 1.1957284449599683,
+   "lo": 0.1909890603274107,
+   "hi": 14.553657660260797,
+   "n": 40
+  },
+  "first_flow": {
+   "median": 0.2736910693347454,
+   "lo": 0.15513510536402464,
+   "hi": 23.673932129517198,
+   "n": 38
+  },
+  "fair_flow": {
+   "median": 1.3566164704971015,
+   "lo": 0.3275668639689684,
+   "hi": 5.357779477722943,
+   "n": 40
+  },
+  "seeded": {
+   "median": 3.0194548964500427,
+   "lo": 0.5815270841121674,
+   "hi": 25.194839204661548,
+   "n": 40
+  },
+  "strict": {
+   "median": 0.1078888582997024,
+   "lo": 0.03929560445249081,
+   "hi": 0.15273536276072264,
+   "n": 40
+  },
+  "planner_solve": [
+   0.04600933101028204,
+   1.070055534131825
+  ],
+  "fair_faster": 13,
+  "batches": 40,
+  "none": {
+   "capacity 1.05": {
+    "planner": [
+     25.97,
+     "UNRESOLVED"
+    ],
+    "first_flow": [
+     0.07,
+     "NO_PLAN"
+    ],
+    "fair_flow": [
+     4.35,
+     "NO_PLAN"
+    ],
+    "strict": [
+     0.07,
+     true
+    ]
+   },
+   "budget 3.0": {
+    "planner": [
+     11.09,
+     "UNRESOLVED"
+    ],
+    "first_flow": [
+     2.48,
+     "NO_PLAN"
+    ],
+    "fair_flow": [
+     5.96,
+     "NO_PLAN"
+    ],
+    "strict": [
+     0.11,
+     false
+    ]
+   },
+   "deadline 1.0": {
+    "planner": [
+     126.13,
+     "UNRESOLVED"
+    ],
+    "first_flow": [
+     0.07,
+     "NO_PLAN"
+    ],
+    "fair_flow": [
+     25.03,
+     "NO_PLAN"
+    ],
+    "strict": [
+     0.07,
+     true
+    ]
+   },
+   "budget 1.0": {
+    "planner": [
+     0.97,
+     "UNRESOLVED"
+    ],
+    "first_flow": [
+     1.54,
+     "NO_PLAN"
+    ],
+    "fair_flow": [
+     1.39,
+     "NO_PLAN"
+    ],
+    "strict": [
+     0.11,
+     false
+    ]
+   },
+   "budget 2.0": {
+    "planner": [
+     3.09,
+     "UNRESOLVED"
+    ],
+    "first_flow": [
+     2.25,
+     "NO_PLAN"
+    ],
+    "fair_flow": [
+     5.77,
+     "NO_PLAN"
+    ],
+    "strict": [
+     0.11,
+     false
+    ]
+   },
+   "budget 1.5": {
+    "planner": [
+     1.77,
+     "UNRESOLVED"
+    ],
+    "first_flow": [
+     2.1,
+     "NO_PLAN"
+    ],
+    "fair_flow": [
+     2.81,
+     "NO_PLAN"
+    ],
+    "strict": [
+     0.11,
+     false
+    ]
+   }
+  }
+ },
+ "T_L": {
+  "planner": {
+   "median": 12.391398567706347,
+   "lo": 6.970101546496153,
+   "hi": 24.179237336851656,
+   "n": 4
+  },
+  "first_flow": {
+   "median": 6.324384342879057,
+   "lo": 5.740068346261978,
+   "hi": 12.743239227682352,
+   "n": 3
+  },
+  "fair_flow": {
+   "median": 49.844629196450114,
+   "lo": 40.37250405643135,
+   "hi": 59.77359391562641,
+   "n": 4
+  },
+  "seeded": {
+   "median": 79.945471403189,
+   "lo": 73.7328436318785,
+   "hi": 82.31296347826719,
+   "n": 4
+  },
+  "strict": {
+   "median": 4.117536094971001,
+   "lo": 3.7331343395635486,
+   "hi": 5.20992218516767,
+   "n": 4
+  },
+  "planner_solve": [
+   1.7799106212332845,
+   7.269669280387461
+  ],
+  "fair_faster": 0,
+  "batches": 4,
+  "none": {}
+ }
+}
+

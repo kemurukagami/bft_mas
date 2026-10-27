@@ -1,0 +1,6 @@
+agents,tasks,seed,message_factor,method,status,detail,served,planned_cost,exact_cost,compute_cost,message_cost,planner_same_tasks,replan_status,full_plan_same_tasks,lower_bound_same_tasks,mean_regions_per_committee,share_multi_region,seconds,parts,e2_planner_cost,load_1min
+1000,50,4,1,planner,PLANNED,OPTIMAL,50,199705,198709,189668,10037,199705,FULL_PLAN,199705,140118,2.34,0.6,0.584,"search 0.41s, solve 0.13s",199705,7.59
+1000,50,4,1,first flow,PLANNED,repaired 0,50,193412,192276,185066,8346,199705,FULL_PLAN,199705,140118,1.96,0.5,0.341,,199705,7.59
+1000,50,4,1,leader-region flow,PLANNED,phases 1,50,191191,190551,185368,5823,199705,FULL_PLAN,199705,140118,1.66,0.38,1.186,solves [4],199705,7.59
+1000,50,4,1,seeded ILP,PLANNED,OPTIMAL; added 48,50,191191,190551,185368,5823,199705,FULL_PLAN,199705,140118,1.66,0.38,1.875,seeded solve 0.28s,199705,7.59
+1000,50,4,1,strict flow,NO_PROOF,,0,,,,,,,,,,,0.29,,199705,7.59

@@ -1,0 +1,2 @@
+{"tier": "M", "family": "ties", "level": 0, "seed": 1, "planner": 1074255, "planner_status": "PLANNED", "flow_repair": 1036895, "seeded": 1036895, "rounds": 27, "converged": true, "bound": 1036549.9999999999, "cg_seconds": 16.08354670740664, "pool": 2625, "lp": 1036895.0, "colgen": 1036895, "colgen_status": "optimal", "colgen_gap": 0.0, "final_seconds": 2.432576465420425}
+

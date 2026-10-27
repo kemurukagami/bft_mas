@@ -1,0 +1,2 @@
+{"tier": "M", "family": "geography", "level": "one", "seed": 1, "planner": 979521, "planner_status": "PLANNED", "flow_repair": 923188, "seeded": 923120, "rounds": 26, "converged": true, "bound": 922465.9999999994, "cg_seconds": 14.5081135481596, "pool": 2767, "lp": 922811.0, "colgen": 923120, "colgen_status": "optimal", "colgen_gap": 0.0, "final_seconds": 55.156285621225834}
+

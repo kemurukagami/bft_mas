@@ -1,0 +1,2 @@
+{"tier": "M", "family": "skills", "level": 0.3, "seed": 1, "planner": 1206462, "planner_status": "PLANNED", "flow_repair": null, "seeded": 1162761, "rounds": 20, "converged": true, "bound": 1087986.775, "cg_seconds": 68.9976129103452, "pool": 7543, "lp": 1088331.775, "colgen": 1088395, "colgen_status": "optimal", "colgen_gap": 0.0, "final_seconds": 24.715156613849103}
+

@@ -1,0 +1,2 @@
+{"tier": "M", "family": "messages", "level": 10, "seed": 1, "planner": 1141932, "planner_status": "PLANNED", "flow_repair": 1096310, "seeded": 1096310, "rounds": 17, "converged": true, "bound": 1052790.270833333, "cg_seconds": 65.40876381285489, "pool": 13628, "lp": 1053135.2708333333, "colgen": 1058937, "colgen_status": "timelimit", "colgen_gap": 0.005344113831689254, "final_seconds": 91.09969806298614}
+

@@ -1,0 +1,6 @@
+kind,agents,task_percent,tasks,distribution,width_km,seed,regions,method,status,detail,served,served_alone,planned_cost,reference_same_tasks,seconds,e3_cost,load_1min
+small,24,20,5,uneven,150,4,9,optimum,PLANNED,,5,,15160,15160,20.783,,2.79
+small,24,20,5,uneven,150,4,9,planner,PLANNED,,5,,18332,15160,0.031,,2.79
+small,24,20,5,uneven,150,4,9,leader-region flow,PLANNED,solves [1],5,5,15268,15160,0.011,,2.79
+small,24,20,5,uneven,150,4,9,cheapest-anywhere,RULE,,5,,16404,15160,0.001,,2.79
+small,24,20,5,uneven,150,4,9,cheapest-in-region,RULE,,5,,19386,15160,0.001,,2.79

@@ -1,0 +1,2 @@
+{"tier": "M", "family": "deadline", "level": 1.0, "seed": 1, "planner": null, "planner_status": "UNRESOLVED", "flow_repair": null, "seeded": null, "note": "pool LP infeasible", "rounds": 0, "converged": false, "bound": -Infinity, "cg_seconds": 0.05716898385435343, "pool": 1722, "lp": null, "colgen": null, "colgen_status": "infeasible", "colgen_gap": null, "final_seconds": 0.08670827839523554}
+

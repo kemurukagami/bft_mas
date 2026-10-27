@@ -1,0 +1,342 @@
+<title>E2 and E3 Results</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,500;7..72,650&family=Atkinson+Hyperlegible:wght@400;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: one reading column of research notes; each experiment is a section with its question,
+   a strip of key numbers, then its figures on white plates (the figures are drawn on white). */
+:root {
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --fg: #18202b;
+  --muted: #566273;
+  --rule: #d9dfe7;
+  --accent: #2a78d6;
+  --warm: #c4521f;
+  --plate: #ffffff;
+  --hi: #e6eefa;
+  --font-display: "Literata", Georgia, "Times New Roman", serif;
+  --font-body: "Atkinson Hyperlegible", "Segoe UI", system-ui, sans-serif;
+  --font-data: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #11151b; --surface: #181e26; --fg: #e3e8ef; --muted: #9aa6b5; --rule: #2a3340;
+    --accent: #6aa6f0; --warm: #f08a5d; --plate: #ffffff; --hi: #1f2b3b; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #11151b; --surface: #181e26; --fg: #e3e8ef; --muted: #9aa6b5; --rule: #2a3340;
+  --accent: #6aa6f0; --warm: #f08a5d; --plate: #ffffff; --hi: #1f2b3b; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--fg); font-family: var(--font-body);
+  font-size: 1rem; line-height: 1.55;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 2.5rem 4rem;
+}
+main { max-width: 64rem; margin: 0 auto; display: grid; gap: 3.5rem; }
+header { display: grid; gap: 0.75rem; max-width: 46rem; }
+.eyebrow {
+  font-family: var(--font-data); font-size: 0.75rem; letter-spacing: 0.08em;
+  text-transform: uppercase; color: var(--muted);
+}
+h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(1.8rem, 4vw, 2.4rem); font-weight: 650; line-height: 1.15; }
+h2 { font-size: 1.55rem; font-weight: 650; line-height: 1.2; }
+h3 { font-size: 1.1rem; font-weight: 500; }
+p { margin: 0; max-width: 65ch; }
+.lede { color: var(--muted); font-size: 1.05rem; }
+section { display: grid; gap: 1.5rem; border-top: 1px solid var(--rule); padding-top: 2rem; }
+.tag {
+  display: inline-block; font-family: var(--font-data); font-size: 0.78rem; font-weight: 600;
+  color: var(--accent); border: 1px solid var(--accent); border-radius: 4px; padding: 0.05rem 0.4rem;
+  margin-right: 0.5rem; vertical-align: 0.15em;
+}
+.stats {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 1px;
+  background: var(--rule); border: 1px solid var(--rule); border-radius: 6px; overflow: hidden;
+}
+.stat { background: var(--surface); padding: 0.9rem 1rem; display: grid; gap: 0.25rem; align-content: start; min-width: 0; }
+.stat b {
+  font-family: var(--font-data); font-weight: 600; font-size: 1.25rem;
+  font-variant-numeric: tabular-nums; color: var(--fg);
+}
+.stat span { color: var(--muted); font-size: 0.9rem; }
+figure { margin: 0; display: grid; gap: 0.75rem; }
+.plate { background: var(--plate); border: 1px solid var(--rule); border-radius: 6px; padding: 0.75rem; }
+.plate img { display: block; width: 100%; height: auto; max-width: 100%; }
+figcaption { color: var(--muted); font-size: 0.92rem; max-width: 70ch; }
+figcaption strong { color: var(--fg); font-weight: 700; }
+.table-wrap { overflow-x: auto; border: 1px solid var(--rule); border-radius: 6px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; min-width: 34rem; font-size: 0.92rem; }
+th, td { text-align: left; padding: 0.55rem 0.8rem; border-bottom: 1px solid var(--rule); }
+th { font-weight: 700; color: var(--muted); font-size: 0.8rem; letter-spacing: 0.04em; text-transform: uppercase; }
+td.num { font-family: var(--font-data); font-variant-numeric: tabular-nums; white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+.note { color: var(--muted); font-size: 0.88rem; }
+.warm { color: var(--warm); }
+footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--rule); padding-top: 1.25rem; display: grid; gap: 0.4rem; }
+code { font-family: var(--font-data); font-size: 0.85em; }
+/* edge-case section: a heading, its table(s) and a note read as one block */
+.block { display: grid; gap: 0.75rem; min-width: 0; }
+td.best { font-weight: 600; background: var(--hi); }
+td.none { color: var(--muted); }
+.sub { color: var(--muted); font-size: 0.8em; font-weight: 400; margin-left: 0.3em; white-space: nowrap; }
+.findings { margin: 0; padding-left: 1.2rem; display: grid; gap: 0.45rem; max-width: 70ch; }
+</style>
+
+<main>
+  <header>
+    <div class="eyebrow">Batch committee planner · experiments run 2026-10-23 and 2026-10-25</div>
+    <h1>E2 and E3 Results</h1>
+    <p class="lede">E3 measures how long planning takes as agents, tasks and regions grow, and how the planner compares with brute force and simple rules. E2 measures what plans cost against simpler ways of choosing committee members, as message prices rise. The last section tests, on edge cases, whether a min-cost flow could replace the planner.</p>
+    <p class="note">Batches: agents within 50 km of 20 real cities, running ten 3–9B models on H100s, with quotes from the published node catalog. A third of the tasks are direct, a third CFT and a third BFT (f = 1 and 2). Costs are planned costs in credits of US$10⁻⁶.</p>
+  </header>
+
+  <section aria-labelledby="e3">
+    <h2 id="e3"><span class="tag">E3 · X25</span>Planning time and the optimum</h2>
+    <div class="stats">
+      <div class="stat"><b>0.1 s → 10 s</b><span>100 to 1,000 agents, tasks 30% of agents, one region per city</span></div>
+      <div class="stat"><b>44 s</b><span>1,000 agents when 50 km clustering gives about 100 regions</span></div>
+      <div class="stat"><b>288 of 288</b><span>batches planned; the solver never hit its limit</span></div>
+      <div class="stat"><b>+3.1% <span class="warm">(12% worst)</span></b><span>planner above the true optimum, 10 to 26 agents</span></div>
+    </div>
+
+    <figure>
+      <div class="plate"><img src="fig_e3_scaling.png" alt="Three panels. (a) Planning time against agents, 100 to 1,000, on log axes, rising from about 0.1 to 10 seconds for tasks at 10, 20 and 30 percent of agents, with even and uneven cities nearly identical. (b) Planning time at 1,000 agents by region width limit: about 15 to 55 seconds at 50 km with 95 to 116 regions, and 3 to 11 seconds from 150 to 3,000 km. (c) Mean time by stage at 1,000 agents and 30 percent tasks: 48 s at 50 km, mostly building the candidate pool and solving, against 9 to 11 s at wider limits."></div>
+      <figcaption><strong>Planning time.</strong> (a) Time grows with the number of quotes, about agents<sup>1.4</sup> when tasks are a fixed share of the agents. Even and uneven cities plan alike. (b) Fewer than 20 regions changes little. At 50 km, cities split into about 100 regions and time grows 4.3 times, because the pool keeps one committee per task and leader region. (c) At 50 km, building the pool (28 s) and solving (13 s) dominate.</figcaption>
+    </figure>
+
+    <figure>
+      <div class="plate"><img src="fig_e3_baselines.png" alt="Three panels. (a) Time against possible committees in the batch, log scale: brute force rises from 0.01 seconds at a hundred committees to the 30 second solver limit near 80,000, with lower bounds of years to millions of years beyond; the planner stays under about 100 seconds up to 10 to the 18 committees. (b) Plan cost divided by the optimum on 10 to 26 agents: the planner within 1.0 to 1.12, cheapest anywhere up to 1.31, cheapest in a region up to 2.14. (c) Tasks served at 100 to 1,000 agents: the planner 100 percent, cheapest anywhere about 94 percent, cheapest in a region rising from 92 to nearly 100 percent."></div>
+      <figcaption><strong>Against brute force and simple rules.</strong> (a) Brute force builds about 10,000 committees a second and stops near 26 agents; at 200 agents just building the committees would take decades. (b) On 10 to 26 agents the planner's plans were optimal in 15 of 50 batches and 3.1% above on average; it falls short when several tasks want the same one-slot node. (c) At scale the planner serves every task; the cheapest-anywhere rule misses about 6%, all because its members are too far apart to meet the deadline.</figcaption>
+    </figure>
+  </section>
+
+  <section aria-labelledby="e2">
+    <h2 id="e2"><span class="tag">E2 · X26</span>Plan cost against simpler rules</h2>
+    <p>Four ways to plan the same batch: the planner; its own greedy plan without the solver; <em>compute-only</em>, the n cheapest agents anywhere; and <em>co-located</em>, the n cheapest agents within the best region. 100 to 1,000 agents, 50 to 500 tasks, five seeds, with message prices at the catalog's values, ×10 and ×100.</p>
+
+    <figure>
+      <div class="plate"><img src="fig_e2_plans.png" alt="Six panels. (a) to (c) Cost divided by the planner's for the same tasks, by tasks and agent pool: at message prices times 1 compute-only and co-located sit within about 1.0 to 1.09; at times 10 compute-only rises to 1.1 to 1.55 while co-located stays near 1.0; at times 100 compute-only is 1.8 to 3.4. The planner's greedy plan stays at 1.0 throughout. (d) Tasks served at times 1: planner and greedy plan always 100 percent; compute-only drops to about 91 percent as slots fill; co-located 94 to 100 percent. (e) Time from parsed batch to plan, log scale: the planner 0.6 to 12 seconds, its greedy plan and the rules 0.01 to 2.5 seconds. (f) Messages' share of cost against the price factor: about 3 percent at times 1, 16 percent at times 10 and 58 percent at times 100 for the planner and co-located, and 83 percent for compute-only at times 100."></div>
+      <figcaption><strong>Cost, tasks served, time and messages.</strong> (a–c) Cost against the planner's for exactly the tasks each method served. (d) Tasks served with the catalog's prices. (e) Time from the parsed batch to a plan. (f) The share of each plan's cost that is messages.</figcaption>
+    </figure>
+
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Cost ÷ planner's, same tasks</th><th>Messages ×1</th><th>×10</th><th>×100</th></tr></thead>
+        <tbody>
+          <tr><td>Planner's greedy plan</td><td class="num">1.000</td><td class="num">1.002</td><td class="num">1.002</td></tr>
+          <tr><td>Compute-only</td><td class="num">1.018</td><td class="num">1.24</td><td class="num">2.25</td></tr>
+          <tr><td>Co-located</td><td class="num">1.008</td><td class="num">1.009</td><td class="num">1.009</td></tr>
+          <tr><td>Messages' share of the planner's cost</td><td class="num">3.3%</td><td class="num">16.5%</td><td class="num">58%</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Medians over 50 batches per price factor. The planner and its greedy plan served every task; compute-only served 95% on average and co-located 99%. Co-located is about 5% dearer at 100 to 200 agents, where regions are small, and equal to the planner at 500 to 1,000. The solver improves on the planner's own greedy plan by at most 1.5%, because every task's cheapest committees compete for the same few cheap nodes.</p>
+  </section>
+
+
+  <section aria-labelledby="flow">
+    <h2 id="flow"><span class="tag">Edge cases</span>Min-cost flow against the ILP planner</h2>
+    <p>Can a min-cost flow replace the planner's bounded search and ILP? The batches come from E2's generator with one setting pushed to an extreme at a time: deadlines, budgets, the choice between CFT and BFT, free slots, message prices, fault tolerance, skills, geography and ties. There were 920 batches at 16 agents (20 per setting, where complete enumeration gives the true optimum), 138 at 200 agents (3 per setting) and 10 at 1,000 (1 per setting). Every plan passed the production validator and the test oracle, and no method called a feasible batch infeasible.</p>
+    <p class="note">Run 2026-10-25 in a scratch workspace and not yet recorded in DESIGN.md §7.</p>
+
+    <div class="stats">
+      <div class="stat"><b>0.9% vs 4.7%</b><span>leader-region flow and today's planner, average cost above the optimum at 16 agents</span></div>
+      <div class="stat"><b>0.4%</b><span>the seeded ILP above the optimum; it planned 732 of 741 feasible batches</span></div>
+      <div class="stat"><b>1.4 s vs 1.2 s</b><span>median planning time at 200 agents, leader-region flow and planner; 40–60 s against 7–24 s at 1,000</span></div>
+      <div class="stat"><b>0.07 s vs 126 s</b><span>strict flow proof against the planner on the tightest-deadline batch, which has no plan</span></div>
+    </div>
+
+    <div class="table-wrap">
+      <table aria-labelledby="t-methods">
+        <thead><tr><th>Method</th><th>What it does</th></tr></thead>
+        <tbody>
+          <tr><td>Today's planner</td><td>The bounded search builds a pool of committees per task, then the ILP (SCIP) picks one per task within the free slots. At 16 agents it runs the bounded search, as it does at scale.</td></tr>
+          <tr><td>First flow</td><td>A min-cost flow picks every task's members at once within the slots, then each committee gets its cheapest leader. It prices compute, the messages with the orchestrator and the replies, but not the messages between members. The planner then plans the tasks whose committee fails a check, on the slots left (the repair).</td></tr>
+          <tr><td>Leader-region flow</td><td>The same flow with each task's leader region fixed first, so the messages between members become a price per member and every committee is priced exactly. A rule picks each task's mode and leader region, and the flow is solved again with the regions it used, up to 20 times. Repair as above.</td></tr>
+          <tr><td>Seeded ILP</td><td>Today's planner with the leader-region flow's committees added to its pool before SCIP solves. Both complete plans are in the pool, so its plan is never worse than either.</td></tr>
+          <tr><td>Strict flow</td><td>A relaxed flow used as a proof: if it finds no flow, no plan exists.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="block">
+    <h3 id="t-s-overall">16 agents: against the true optimum</h3>
+    <div class="table-wrap">
+      <table aria-labelledby="t-s-overall">
+        <thead><tr><th>Method</th><th>Plans found (of 741)</th><th>Average above the optimum (724 batches)</th><th>Optimal plans</th></tr></thead>
+        <tbody>
+          <tr><td>Today's planner</td><td class="num">728</td><td class="num">4.7%</td><td class="num">10</td></tr>
+          <tr><td>First flow</td><td class="num">589</td><td class="num">3.0% <span class="sub">on the 584 it planned</span></td><td class="num">154</td></tr>
+          <tr><td>Leader-region flow</td><td class="num">728</td><td class="num">0.9%</td><td class="num">249</td></tr>
+          <tr><td>Seeded ILP</td><td class="num best">732</td><td class="num best">0.4%</td><td class="num best">270</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">The leader-region flow was cheaper than today's planner on 663 of the 724 batches. The first flow's average covers only the batches it planned, which leave out most of the hard ones.</p>
+    </div>
+
+    <div class="block">
+    <h3 id="t-s-cases">16 agents: by edge case</h3>
+    <div class="table-wrap">
+      <table aria-labelledby="t-s-cases">
+        <thead><tr><th>Edge case</th><th>Feasible batches</th><th>Today's planner</th><th>First flow</th><th>Leader-region flow</th><th>Seeded ILP</th></tr></thead>
+        <tbody>
+          <tr><td>E2-like (all settings at E2's values)</td><td class="num">19</td><td class="num">4.7%</td><td class="num">2.1% <span class="sub">15 of 19</span></td><td class="num">0.5%</td><td class="num best">0.4%</td></tr>
+          <tr><td>Messages free</td><td class="num">19</td><td class="num">4.7%</td><td class="num">1.3% <span class="sub">16 of 19</span></td><td class="num">0.2%</td><td class="num best">0.1%</td></tr>
+          <tr><td>Message prices ×10</td><td class="num">19</td><td class="num">4.3%</td><td class="num">8.4% <span class="sub">15 of 19</span></td><td class="num">1.1%</td><td class="num best">0.8%</td></tr>
+          <tr><td>Message prices ×100</td><td class="num">19</td><td class="num">1.5%</td><td class="num">33.4% <span class="sub">15 of 19</span></td><td class="num">3.1%</td><td class="num best">0.4%</td></tr>
+          <tr><td>Message prices ×1000</td><td class="num">19</td><td class="num">1.6%</td><td class="num">37.9% <span class="sub">15 of 19</span></td><td class="num">4.1%</td><td class="num best">0.9%</td></tr>
+          <tr><td>Deadlines 1.1× P90</td><td class="num">15</td><td class="num">2.9%</td><td class="num">1.8% <span class="sub">9 of 15</span></td><td class="num">1.6% <span class="sub">14 of 15</span></td><td class="num best">1.0%</td></tr>
+          <tr><td>Deadlines 1.15× P90</td><td class="num">20</td><td class="num">3.9%</td><td class="num">2.1% <span class="sub">18 of 20</span></td><td class="num">1.0%</td><td class="num best">0.9%</td></tr>
+          <tr><td>Budgets 1.5–2× the cheapest committee</td><td class="num">26</td><td class="num">4.2% <span class="sub">15 of 26</span></td><td class="num">0.8% <span class="sub">4 of 26</span></td><td class="num">0.6% <span class="sub">15 of 26</span></td><td class="num">1.5% <span class="sub">17 of 26</span></td></tr>
+          <tr><td>Budgets 3×</td><td class="num">19</td><td class="num">4.7%</td><td class="num">2.3% <span class="sub">11 of 19</span></td><td class="num">0.5%</td><td class="num best">0.4%</td></tr>
+          <tr><td>CFT or BFT allowed, all agents support CFT</td><td class="num">20</td><td class="num">5.6%</td><td class="num">1.4% <span class="sub">19 of 20</span></td><td class="num">0.5%</td><td class="num best">0.4%</td></tr>
+          <tr><td>CFT or BFT allowed, 50% of agents support CFT</td><td class="num">17</td><td class="num">4.4%</td><td class="num">10.1% <span class="sub">7 of 17</span></td><td class="num">7.8%</td><td class="num best">1.5%</td></tr>
+          <tr><td>CFT or BFT allowed, 25% of agents support CFT</td><td class="num">17</td><td class="num">8.6%</td><td class="num">0.4% <span class="sub">7 of 17</span></td><td class="num">5.3%</td><td class="num best">3.5%</td></tr>
+          <tr><td>Members needed = 90% of free slots</td><td class="num">19</td><td class="num">5.3%</td><td class="num">1.2% <span class="sub">9 of 19</span></td><td class="num">0.5%</td><td class="num best">0.4%</td></tr>
+          <tr><td>Members needed = free slots</td><td class="num">18</td><td class="num">5.5%</td><td class="num">0.3% <span class="sub">6 of 18</span></td><td class="num">0.9%</td><td class="num best">0.6%</td></tr>
+          <tr><td>Fault tolerance f = 1 only</td><td class="num">20</td><td class="num">7.5%</td><td class="num">1.2% <span class="sub">10 of 20</span></td><td class="num">0.3%</td><td class="num best">0.2%</td></tr>
+          <tr><td>f = 3 only (10 members)</td><td class="num">15</td><td class="num">3.6% <span class="sub">13 of 15</span></td><td class="num">0.4%</td><td class="num best">0.1%</td><td class="num best">0.1%</td></tr>
+          <tr><td>Skills held by 40% of agents</td><td class="num">5</td><td class="num">1.0%</td><td class="num">0.1% <span class="sub">4 of 5</span></td><td class="num">1.1%</td><td class="num best">0.0%</td></tr>
+          <tr><td>Two regions</td><td class="num">18</td><td class="num">6.2%</td><td class="num">1.6%</td><td class="num best">0.2%</td><td class="num best">0.2%</td></tr>
+          <tr><td>Ties: one region, equal prices</td><td class="num">100</td><td class="num">5.3%</td><td class="num best">0.0%</td><td class="num best">0.0%</td><td class="num best">0.0%</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Average cost above the optimum, over the batches each method planned; the number planned is shown when a method missed some. Highlighted: the lowest among methods that planned every batch. "P90" is the 90th-percentile execution time from the quotes; budget levels are multiples of the task's cheapest committee on its own.</p>
+    </div>
+
+    <div class="block">
+    <h3 id="t-s-inf">16 agents: batches with no plan</h3>
+    <div class="table-wrap">
+      <table aria-labelledby="t-s-inf">
+        <thead><tr><th>Setting</th><th>Batches with no plan</th><th>Proved by the strict flow</th><th>Proved by today's planner</th></tr></thead>
+        <tbody>
+          <tr><td>Slots 5% short of members needed</td><td class="num">20</td><td class="num best">20</td><td class="num">2</td></tr>
+          <tr><td>Deadlines at 1.0× P90</td><td class="num">20</td><td class="num best">20</td><td class="num best">20</td></tr>
+          <tr><td>Deadlines at 1.05× P90</td><td class="num">19</td><td class="num">0</td><td class="num best">19</td></tr>
+          <tr><td>Budgets at the cheapest committee</td><td class="num">20</td><td class="num">0</td><td class="num">1</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Complete enumeration proved every one of these. The strict flow proves slot shortages; the planner proves a batch only when one task has no valid committee on its own. Neither proves budget shortages.</p>
+    </div>
+
+    <div class="block">
+    <h3 id="t-m">200 agents: cost against today's planner</h3>
+    <div class="table-wrap">
+      <table aria-labelledby="t-m">
+        <thead><tr><th>Edge case</th><th>First flow</th><th>Leader-region flow</th><th>Seeded ILP</th></tr></thead>
+        <tbody>
+          <tr><td>E2-like</td><td class="num">0.936</td><td class="num best">0.925</td><td class="num best">0.925</td></tr>
+          <tr><td>Messages free</td><td class="num">0.949</td><td class="num best">0.937</td><td class="num best">0.937</td></tr>
+          <tr><td>Message prices ×10</td><td class="num">0.972</td><td class="num best">0.936</td><td class="num best">0.936</td></tr>
+          <tr><td>Message prices ×100</td><td class="num warm">1.079</td><td class="num warm">1.017</td><td class="num best">0.999</td></tr>
+          <tr><td>Message prices ×1000</td><td class="num warm">1.138</td><td class="num warm">1.011</td><td class="num best">0.991</td></tr>
+          <tr><td>Deadlines 1.05× P90</td><td class="num">0.963</td><td class="num">0.936</td><td class="num best">0.935</td></tr>
+          <tr><td>Deadlines 1.1× P90</td><td class="num">0.939</td><td class="num best">0.923</td><td class="num best">0.923</td></tr>
+          <tr><td>Budgets 5×</td><td class="num">0.938</td><td class="num best">0.928</td><td class="num best">0.928</td></tr>
+          <tr><td>50% of agents support CFT</td><td class="num">0.974 <span class="sub">1 of 3</span></td><td class="num">0.996</td><td class="num best">0.976</td></tr>
+          <tr><td>25% of agents support CFT</td><td class="num none">no plan</td><td class="num best">0.961</td><td class="num best">0.961</td></tr>
+          <tr><td>Members needed = 95% of free slots</td><td class="num">0.935 <span class="sub">2 of 3</span></td><td class="num best">0.923</td><td class="num best">0.923</td></tr>
+          <tr><td>Members needed = free slots</td><td class="num">0.928 <span class="sub">1 of 3</span></td><td class="num best">0.921</td><td class="num best">0.921</td></tr>
+          <tr><td>f = 3 only</td><td class="num">0.916</td><td class="num best">0.898</td><td class="num best">0.898</td></tr>
+          <tr><td>Skills held by 30% of agents</td><td class="num">0.922 <span class="sub">1 of 3</span></td><td class="num best">0.909</td><td class="num best">0.909</td></tr>
+          <tr><td>Agents spread evenly over cities</td><td class="num">0.943 <span class="sub">2 of 3</span></td><td class="num best">0.921</td><td class="num best">0.921</td></tr>
+          <tr><td>Ties: one region, equal prices</td><td class="num best">0.959</td><td class="num best">0.959</td><td class="num best">0.959</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Mean of cost ÷ the planner's cost over 3 batches; below 1 is cheaper, and costs above the planner's are in orange. The number planned is shown when a method missed some. No method planned at deadlines 1.0×, budgets 1–3× or slots 5% short. The strict flow proved the deadline and slot batches infeasible; nothing proved the budget ones.</p>
+    </div>
+
+    <div class="block">
+    <h3 id="t-bound">200 agents: against a lower bound</h3>
+    <div class="table-wrap">
+      <table aria-labelledby="t-bound">
+        <thead><tr><th>Message prices</th><th>Today's planner</th><th>First flow</th><th>Leader-region flow</th><th>Seeded ILP</th><th>Column generation</th></tr></thead>
+        <tbody>
+          <tr><td>Messages free</td><td class="num">6.6%</td><td class="num">1.5%</td><td class="num best">0.1%</td><td class="num best">0.1%</td><td class="num">1.4%</td></tr>
+          <tr><td>×1</td><td class="num">8.4%</td><td class="num">0.5%</td><td class="num best">0.3%</td><td class="num best">0.3%</td><td class="num">0.5%</td></tr>
+          <tr><td>×10</td><td class="num">8.5%</td><td class="num">4.1%</td><td class="num">2.0%</td><td class="num">2.0%</td><td class="num best">0.6%</td></tr>
+          <tr><td>×100</td><td class="num">5.2%</td><td class="num">12.9%</td><td class="num">6.3%</td><td class="num">4.8%</td><td class="num best">0.7%</td></tr>
+          <tr><td>×1000</td><td class="num">4.6%</td><td class="num">18.0%</td><td class="num">5.5%</td><td class="num">3.4%</td><td class="num best">0.2%</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Percent above a column-generation lower bound on the optimum, one batch per setting, converged in all five. On the other 19 settings where it converged, today's planner was 3.6–10.9% above the bound and the leader-region flow 0.03–0.37%. Column generation takes minutes, so it is a reference rather than a candidate planner.</p>
+    </div>
+
+    <div class="block">
+    <h3 id="t-l">1,000 agents: cost against today's planner</h3>
+    <div class="table-wrap">
+      <table aria-labelledby="t-l">
+        <thead><tr><th>Edge case</th><th>First flow</th><th>Leader-region flow</th><th>Seeded ILP</th></tr></thead>
+        <tbody>
+          <tr><td>Deadlines 1.1× P90</td><td class="num">0.935</td><td class="num best">0.924</td><td class="num best">0.924</td></tr>
+          <tr><td>Deadlines 2× P90</td><td class="num">0.929</td><td class="num best">0.927</td><td class="num best">0.927</td></tr>
+          <tr><td>No budgets</td><td class="num">0.930</td><td class="num best">0.928</td><td class="num best">0.928</td></tr>
+          <tr><td>50% of agents support CFT</td><td class="num none">no plan</td><td class="num">0.981</td><td class="num best">0.973</td></tr>
+          <tr><td>Members needed = 95% of free slots</td><td class="num">0.921</td><td class="num best">0.918</td><td class="num best">0.918</td></tr>
+          <tr><td>Message prices ×100</td><td class="num warm">1.070</td><td class="num warm">1.028</td><td class="num">1.000</td></tr>
+          <tr><td>f = 2 only</td><td class="num">0.931</td><td class="num best">0.916</td><td class="num best">0.916</td></tr>
+          <tr><td>Skills held by 40% of agents</td><td class="num">0.900</td><td class="num best">0.894</td><td class="num best">0.894</td></tr>
+          <tr><td>One region</td><td class="num best">0.936</td><td class="num best">0.936</td><td class="num best">0.936</td></tr>
+          <tr><td>Ties: one region, equal prices</td><td class="num none">no plan</td><td class="num best">0.950</td><td class="num best">0.950</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">One batch per setting.</p>
+    </div>
+
+    <div class="block">
+    <h3 id="t-time">Planning time</h3>
+    <div class="table-wrap">
+      <table aria-labelledby="t-time">
+        <thead><tr><th>Method</th><th>200 agents: median (40 batches)</th><th>200 agents: range</th><th>1,000 agents: range (4 batches)</th></tr></thead>
+        <tbody>
+          <tr><td>Today's planner</td><td class="num">1.2 s</td><td class="num">0.19–14.6 s</td><td class="num">7.0–24.2 s</td></tr>
+          <tr><td>First flow + repair</td><td class="num">0.27 s</td><td class="num">0.16–23.7 s</td><td class="num">5.7–12.7 s</td></tr>
+          <tr><td>Leader-region flow + repair</td><td class="num">1.4 s</td><td class="num">0.33–5.4 s</td><td class="num">40.4–59.8 s</td></tr>
+          <tr><td>Seeded ILP</td><td class="num">3.0 s</td><td class="num">0.58–25.2 s</td><td class="num">73.7–82.3 s</td></tr>
+          <tr><td>Strict flow proof</td><td class="num">0.11 s</td><td class="num">0.04–0.15 s</td><td class="num">3.7–5.2 s</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="table-wrap">
+      <table aria-labelledby="t-none">
+        <thead><tr><th>Batch with no plan, 200 agents</th><th>Today's planner</th><th>Leader-region flow</th><th>Strict flow</th></tr></thead>
+        <tbody>
+          <tr><td>Deadlines at 1.0× P90</td><td class="num">126.1 s <span class="sub">unresolved</span></td><td class="num">25.0 s <span class="sub">no plan</span></td><td class="num best">0.07 s <span class="sub">proved</span></td></tr>
+          <tr><td>Slots 5% short</td><td class="num">26.0 s <span class="sub">unresolved</span></td><td class="num">4.3 s <span class="sub">no plan</span></td><td class="num best">0.07 s <span class="sub">proved</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Each method ran alone on a quiet machine, one batch per setting, with the record hash paid beforehand and the production validator included. The seeded ILP's time is the planner's candidate search, the leader-region flow and SCIP over both pools. Almost all of the planner's time is its candidate search: SCIP itself took 0.05–1.1 s at 200 agents. The leader-region flow was faster than the planner on 13 of 40 batches at 200 agents and on none at 1,000, where its 20 flow solves take about 1.2 s each.</p>
+    </div>
+
+    <div class="block">
+    <h3>What it shows</h3>
+    <ul class="findings">
+      <li>Pricing the messages between members fixes most of the first flow's failures. The leader-region flow is cheaper than today's planner on most batches and plans as many.</li>
+      <li>The planner's ILP stays ahead where the choice of mode and leader region matters most: costly messages and scarce CFT support. The flow makes that choice by a rule.</li>
+      <li>Budgets cap a committee's total, which a flow can't enforce. They cause most of the leader-region flow's failures.</li>
+      <li>The leader-region flow is not faster than the planner: about the same at 200 agents and 2–8× slower at 1,000. The strict flow's proofs remain the clear speed gain.</li>
+      <li>The seeded ILP gives the cheapest plans and is the slowest method.</li>
+    </ul>
+    </div>
+  </section>
+
+  <footer>
+    <div>Sources: DESIGN.md §7 records X25 and X26; DECISIONS DEC-94 and DEC-95. Scripts and data in <code>prototypes/paper_experiments/</code>.</div>
+    <div>Limits: node profiles are scaled from one published profile, the price spread is assumed, and brute force reaches only 26 agents.</div>
+    <div>The edge-case section comes from scratch-workspace scripts run on 2026-10-25 and is not yet recorded in DESIGN.md §7. Its limits: 3 batches per setting at 200 agents and 1 at 1,000, timings from one batch per setting, and leader-region flow code that is not optimized.</div>
+  </footer>
+</main>
