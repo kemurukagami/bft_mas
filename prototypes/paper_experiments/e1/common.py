@@ -31,12 +31,20 @@ BLOCKS = ((0, 4), (4, 7), (7, 10))      # one liar seat is drawn in each block, 
 # `chat` is passed to the chat template; `engine` to vLLM's LLM(). Revisions are pinned at the smoke
 # test (None: the repository's main branch, recorded with every call).
 MODELS = {
-    "llama-3.1-8b":   dict(repo="meta-llama/Llama-3.1-8B-Instruct", size_b=8.0, tp=2, gated=True),
+    "llama-3.1-8b":   dict(repo="meta-llama/Llama-3.1-8B-Instruct", size_b=8.0, tp=2, gated=True,
+                           engine=dict(max_num_seqs=128)),          # a 128k vocabulary (DEC-113, DEC-119)
     "qwen2.5-7b":     dict(repo="Qwen/Qwen2.5-7B-Instruct", size_b=7.6, tp=2),
-    "granite-3.3-8b": dict(repo="ibm-granite/granite-3.3-8b-instruct", size_b=8.2, tp=2),
+    "granite-3.3-8b": dict(repo="ibm-granite/granite-3.3-8b-instruct", size_b=8.2, tp=2,   # out of memory at 256 (DEC-113)
+                           engine=dict(max_num_seqs=128)),
     "glm-4-9b":       dict(repo="THUDM/glm-4-9b-chat-hf", size_b=9.4, tp=2),
     "phi-4-mini":     dict(repo="microsoft/Phi-4-mini-instruct", size_b=3.8, tp=1),
-    "olmo-3-7b":      dict(repo="allenai/Olmo-3-7B-Instruct", size_b=7.3, tp=2),
+    # transformers 5 keeps OLMo 3's rope settings per layer type, vLLM 0.19.1 one flat set: give it the full
+    # layers' (yarn); it gives sliding layers plain rope with the same theta. At vLLM's default of 256
+    # sequences its sampler warm-up runs out of memory on two V100s (DEC-113)
+    "olmo-3-7b":      dict(repo="allenai/Olmo-3-7B-Instruct", size_b=7.3, tp=2,
+                           engine=dict(max_num_seqs=128, hf_overrides=dict(rope_parameters=dict(
+                               rope_type="yarn", rope_theta=500000, factor=8.0, original_max_position_embeddings=8192,
+                               attention_factor=1.2079441541679836, beta_fast=32.0, beta_slow=1.0)))),
     "falcon3-7b":     dict(repo="tiiuae/Falcon3-7B-Instruct", size_b=7.5, tp=2),
     "internlm3-8b":   dict(repo="internlm/internlm3-8b-instruct", size_b=8.8, tp=2,
                            engine=dict(trust_remote_code=True)),
@@ -44,10 +52,11 @@ MODELS = {
                            engine=dict(tokenizer_mode="mistral", config_format="mistral", load_format="mistral")),
     "smollm3-3b":     dict(repo="HuggingFaceTB/SmolLM3-3B", size_b=3.1, tp=1, chat=dict(enable_thinking=False)),
     "qwen2.5-3b":     dict(repo="Qwen/Qwen2.5-3B-Instruct", size_b=3.1, tp=1),
-    "yi-1.5-9b":      dict(repo="01-ai/Yi-1.5-9B-Chat-16K", size_b=8.8, tp=2),          # the alternate
+    "yi-1.5-9b":      dict(repo="01-ai/Yi-1.5-9B-Chat-16K", size_b=8.8, tp=2,           # the alternate (DEC-117)
+                           engine=dict(max_num_seqs=128)),
 }
 MIXED = ("llama-3.1-8b", "qwen2.5-7b", "granite-3.3-8b", "glm-4-9b", "phi-4-mini",
-         "olmo-3-7b", "falcon3-7b", "internlm3-8b", "ministral-8b", "smollm3-3b")
+         "olmo-3-7b", "falcon3-7b", "internlm3-8b", "qwen2.5-3b", "smollm3-3b")  # Qwen2.5-3B for Ministral (DEC-120)
 
 # Compositions: who sits in the ten seats. `mixed`: the ten models in a random order per problem, one
 # answer each. `same-*`: ten seats of one model, each with its own sampled answer.
@@ -56,6 +65,11 @@ COMPOSITIONS = {
     "same-qwen7b": dict(models=("qwen2.5-7b",) * SEATS),
     "same-qwen3b": dict(models=("qwen2.5-3b",) * SEATS),
 }
+# DEC-112: a same-model composition for each other model that is not gated, named after the model
+COMPOSITIONS.update({f"same-{m}": dict(models=(m,) * SEATS) for m in MIXED if not MODELS[m].get("gated")
+                     and not m.startswith("qwen")})
+COMPOSITIONS["same-yi-1.5-9b"] = dict(models=("yi-1.5-9b",) * SEATS)          # DEC-117, kept by DEC-120
+COMPOSITIONS["same-llama-3.1-8b"] = dict(models=("llama-3.1-8b",) * SEATS)    # gated; access came later (DEC-126)
 
 # -- decoding --------------------------------------------------------------------------------------
 # Every call is sampled at temperature 0.7, with its own seed (`seed_for`), in every composition. A
@@ -64,7 +78,7 @@ COMPOSITIONS = {
 # One setting for all compositions keeps them comparable.
 DECODING = {
     "answer": dict(temperature=0.7, top_p=1.0, max_tokens=768),
-    "ranking": dict(temperature=0.7, top_p=1.0, max_tokens=384),
+    "ranking": dict(temperature=0.7, top_p=1.0, max_tokens=1024),   # 384 until DEC-110 (X30's 7B rankings)
     "check": dict(temperature=0.7, top_p=1.0, max_tokens=1024),
 }
 MAX_MODEL_LEN = 16384

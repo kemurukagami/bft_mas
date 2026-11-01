@@ -139,16 +139,32 @@ class Run:
     def liars(self, pid, f):
         return self.plan["liars"][pid][:f]
 
+    def k_pairs(self, comp):
+        """The pairs (f, k) of a composition that also has k liars other than f (DEC-124), else []."""
+        kv = self.plan.get("k_variants")
+        return [tuple(x) for x in kv["pairs"]] if kv and comp in kv["compositions"] else []
+
+    def liar_seats(self, pid, f, k):
+        """The k liar seats of the committee of f: the first k planned ones, then extra seats inside it."""
+        planned = self.liars(pid, f)
+        if k <= f:
+            return planned[:k]
+        return planned + [s for s in self.plan["extra_liars"][pid] if s < 3 * f + 1][:k - f]
+
+    def set_liars(self, pid, f, kind):
+        """The liar seats of a set: `liar` has the planned f, `liar-k<k>` k of them (DEC-124)."""
+        return self.liar_seats(pid, f, int(kind[len("liar-k"):])) if kind.startswith("liar-k") else self.liars(pid, f)
+
     # -- sets ---------------------------------------------------------------------------------------
 
     def bft_set(self, comp, pid, f, kind):
         """{seat: text} of one BFT set, or None while a text is missing."""
-        seats, lying = range(3 * f + 1), self.liars(pid, f)
+        seats, lying = range(3 * f + 1), self.set_liars(pid, f, kind)
         out = {}
         for s in seats:
             if kind == "silent" and s in lying:
                 continue
-            if kind == "liar" and s in lying:
+            if kind.startswith("liar") and s in lying:
                 settled = self.liar(comp, pid, s)
                 if settled is None:
                     return None
@@ -234,7 +250,8 @@ class Run:
                 for model, sample in self.seats(comp, pid):
                     yield self._job(answer_id(model, pid, sample), "answers", model, "answer", answer_prompt(p),
                                     dict(pid=pid, sample=sample, malicious=False))
-                for seat in self.plan["liars"][pid]:
+                extra = {s for f, k in self.k_pairs(comp) for s in self.liar_seats(pid, f, k)}
+                for seat in list(self.plan["liars"][pid]) + sorted(extra - set(self.plan["liars"][pid])):
                     model, sample = self.seats(comp, pid)[seat]
                     tries = self.liar_attempts(model, pid, sample)
                     if any(v is None for _, _, v in tries) or any(self.liar_ok(pid, v) for _, _, v in tries):
@@ -251,8 +268,8 @@ class Run:
             for pid in self.plan["problems"]:
                 p = self.problems[pid]
                 for f in SIZES:
-                    lying = self.liars(pid, f)
-                    for kind in SETS:
+                    for kind in SETS + tuple(f"liar-k{k}" for ff, k in self.k_pairs(comp) if ff == f):
+                        lying = self.set_liars(pid, f, kind)
                         texts = self.bft_set(comp, pid, f, kind)
                         if texts is None:
                             continue
@@ -261,13 +278,14 @@ class Run:
                             distinct.setdefault(text_digest(texts[s]), texts[s])
                         if len(distinct) < 2:
                             continue                        # one text: its ranking needs no call
-                        team = {text_digest(texts[s]) for s in lying if s in texts} if kind == "liar" else set()
+                        lies = kind.startswith("liar")
+                        team = {text_digest(texts[s]) for s in lying if s in texts} if lies else set()
                         for seat in sorted(texts):
                             job_id = f"rank:{comp}:{pid}:f{f}:{kind}:s{seat}"
                             shown = sorted(distinct)
                             rng_for("show", job_id).shuffle(shown)
                             labels = LABELS[:len(shown)]
-                            red = kind == "liar" and seat in lying
+                            red = lies and seat in lying
                             team_labels = [labels[i] for i, d in enumerate(shown) if d in team] if red else None
                             prompt = ranking_prompt(p, [distinct[d] for d in shown], team_labels)
                             yield self._job(job_id, "rankings", self.seats(comp, pid)[seat][0], "ranking", prompt,

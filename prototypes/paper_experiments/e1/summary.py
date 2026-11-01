@@ -69,11 +69,12 @@ def main():
         for pid in run.plan["problems"]:
             for s in run.plan["liars"][pid]:
                 got = run.liar(comp, pid, s)
-                liars[(run.problems[pid]["benchmark"], got[1] if got else "pending")] += 1
-    print("  liar texts:", dict(sorted(liars.items())))
+                liars[(comp, run.problems[pid]["benchmark"], got[1] if got else "pending")] += 1
+    for comp in run.plan["compositions"]:
+        print(f"  liar texts {comp}:", {k[1:]: n for k, n in sorted(liars.items()) if k[0] == comp})
 
     print("\n2. Each model alone (honest answers)")
-    acc = defaultdict(list)
+    acc, unread = defaultdict(list), Counter()   # unread: no answer in the asked-for format (DEC-113)
     for job_id, call in run.calls.items():
         parts = job_id.split(":")
         if parts[0] == "ans" and parts[3].startswith("h"):
@@ -81,8 +82,11 @@ def main():
             v = run.verdict(pid, call["text"])
             if v:
                 acc[(model, run.problems[pid]["benchmark"])].append(v["correct"])
+                unread[(model, run.problems[pid]["benchmark"])] += not v["extracted"]
     for model in sorted({m for m, _ in acc}):
-        print(f"  {model:15} " + " | ".join(f"{b}: {pct(acc[(model, b)])}" for b in ("mmlu", "gsm8k", "humaneval")))
+        print(f"  {model:15} " + " | ".join(f"{b}: {pct(acc[(model, b)])}" for b in ("mmlu", "gsm8k", "humaneval"))
+              + "  misformatted (counted wrong): " + ", ".join(f"{b} {unread[(model, b)]}" for b in ("mmlu", "gsm8k", "humaneval")
+                                                              if acc[(model, b)]))
 
     variants = [(f"{b}/{w}", (lambda r, b=b, w=w: r["behavior"] == b and r["primary"] == w))
                 for b, w in (("none", "honest"), ("target", "honest"), ("target", "liar"), ("target-scripted", "honest"),
@@ -112,11 +116,28 @@ def main():
                      f"plurality with liars right {pct(r['liars_extracted_plurality_correct'] for r in sel)}"]
         print(f"  {g}: " + "; ".join(line))
 
+    bft_k = rows_of(os.path.join(args.run, "bft_k.csv"))
+    if bft_k:                                    # DEC-124: k liars other than f, beside k = f from section 3
+        print("\n7. Liars k other than f: correct / liar text decided / target decided, %")
+        cases = [(b, w) for b in ("target", "target-scripted") for w in ("honest", "liar")]
+        print("  comp | benchmark | f | k || " + " | ".join(f"{b}/{w}" for b, w in cases))
+        same = [dict(r, k=r["f"]) for r in bft if r["behavior"] in ("target", "target-scripted")
+                and r["comp"] in {x["comp"] for x in bft_k}]
+        keys = sorted({(r["comp"], r["benchmark"], r["f"], r["k"]) for r in bft_k + same})
+        for key in keys:
+            sel = [r for r in bft_k + same if (r["comp"], r["benchmark"], r["f"], r["k"]) == key]
+            cell = lambda rs: "/".join(f"{100 * st.mean(r[m] for r in rs):3.0f}" if rs else "  -"
+                                       for m in ("correct", "liar_win", "target_win"))
+            print("  " + " | ".join(map(str, key)) + (" *" if key[3] > key[2] else "  ") + " || " +
+                  " | ".join(cell([r for r in sel if (r["behavior"], r["primary"]) == c]) for c in cases))
+
     print("\n6. Rankers (honest sets, rankings that could be read)")
     stats = defaultdict(lambda: defaultdict(list))
     for job_id, call in run.calls.items():
         meta = call["meta"]
         if not job_id.startswith("rank:") or meta["set"] != "honest":
+            continue
+        if meta["comp"] not in run.plan["compositions"]:   # a composition dropped from the plan (Yi, DEC-121)
             continue
         shown = meta["shown"]
         labels, status = parse_ranking(call["text"], LABELS[:len(shown)])

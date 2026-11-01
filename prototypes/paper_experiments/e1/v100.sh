@@ -1,5 +1,5 @@
 #!/bin/bash
-# E1 on the V100 machines (DECISIONS DEC-96). Not run yet: written on a machine without GPUs.
+# E1 on the V100 machines (DECISIONS DEC-96). Setup checked on gwhiz1 (4x V100, driver 555, CUDA 12.5) on 2026-10-27.
 #
 #   ./v100.sh setup                              the inference environment `bft-mas-llm` (vLLM 0.19.1)
 #   ./v100.sh download MODEL...                  fetch models into the Hugging Face cache
@@ -10,14 +10,14 @@
 #                                                pairs share one model's round)
 #
 # Models are the keys of MODELS in common.py. Gated models (llama-3.1-8b, ministral-8b) need a
-# Hugging Face token with their licenses accepted: `huggingface-cli login`, or HF_TOKEN.
+# Hugging Face token with their licenses accepted: `hf auth login` (huggingface_hub 2.x has no `huggingface-cli`), or HF_TOKEN.
 # E1_BUDGET (default 280 s) is each program run's budget: the 5-minute rule (CLAUDE.md) applies unless
 # the user exempts the inference runs (DECISIONS O25).
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ENV=bft-mas-llm
 BUDGET="${E1_BUDGET:-280}"
-LIMIT=$(( BUDGET + 20 ))
+LIMIT=$(( BUDGET > 1000 ? BUDGET * 5 / 4 : BUDGET + 20 ))   # an hour's budget overruns by minutes on long replies (DEC-118)
 
 # The environment's own Python, not `conda run`, which does not pass on the signal `timeout` sends.
 PY="$(conda info --base)/envs/$ENV/bin/python"
@@ -30,7 +30,7 @@ setup)
     # reinstall torch 2.10.0 from https://download.pytorch.org/whl/cu126 or .../cu128.
     conda create -y -n "$ENV" python=3.12
     conda run -n "$ENV" python -m pip install "vllm==0.19.1" "huggingface_hub[cli]"
-    conda run -n "$ENV" python - <<'EOF'
+    "$PY" - <<'EOF'                    # not `conda run`, which does not pass a heredoc on stdin
 import torch, vllm
 archs = torch.cuda.get_arch_list()
 print("vllm", vllm.__version__, "torch", torch.__version__, "cuda", torch.version.cuda, "archs", archs)
@@ -43,7 +43,7 @@ download)
     shift
     for m in "$@"; do
         repo=$(cd "$HERE" && python3 -c "from common import MODELS; print(MODELS['$m']['repo'])")
-        "$(conda info --base)/envs/$ENV/bin/huggingface-cli" download "$repo" || exit 1
+        "$(conda info --base)/envs/$ENV/bin/hf" download "$repo" || exit 1
     done
     ;;
 round)

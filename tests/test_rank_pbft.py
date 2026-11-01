@@ -88,8 +88,9 @@ class Net:
 
     def run(self, until=10_000_000):
         while self.queue:
-            now, _, member, kind, data = heapq.heappop(self.queue)
+            now, seq, member, kind, data = heapq.heappop(self.queue)
             if now > until:
+                heapq.heappush(self.queue, (now, seq, member, kind, data))   # kept, so run() can resume
                 break
             if member == "client":
                 self.client.receive(now, data[0], data[1])
@@ -319,6 +320,55 @@ def test_honest_members_never_decide_different_bundles(seed):
     assert len(results) <= 1
     if net.accepted_at is not None:
         assert net.result in results
+
+
+def split_attack(liars):
+    """The attack of the test below, by `liars` (a1, the primary, and possibly a4). a1 sends a2 and a4 one
+    bundle and a3 another; each liar prepares (a4 only; a primary does not prepare) and commits each bundle to
+    the honest member that holds it, signing only as itself. Messages between a2 and a3 are slow, which an
+    asynchronous network allows, so neither sees the other's header before it decides. Returns the net."""
+    behaviors = {"a1": byz("a1", equivocate_to=("a3",), equivocate_omit=("a2",))}
+
+    def delay(kind, s, r):
+        if s in liars and kind not in ("output", "ranking", "pre_prepare"):
+            return None                          # the liars' own protocol messages: replaced by the ones below
+        if {s, r} == {"a2", "a3"}:
+            return 3_000_000
+        return 1_000
+    net = Net(behaviors=behaviors, delay=delay)
+    t = 0
+    while not (0 in net.members["a2"].accepted and 0 in net.members["a3"].accepted):
+        t += 10_000
+        assert t < 1_000_000, "the primary never proposed"
+        net.run(until=t)
+    for honest in ("a2", "a3"):
+        header = net.members[honest].accepted[0]
+        for liar in liars:
+            signer = net.keys.signer(liar)
+            if liar != "a1":
+                prepare = signer.sign(net.ctx.stamp("prepare", view=0, sender=liar, header=header))
+                net._push(t + 1_000, honest, "message", (liar, "prepare", {"prepare": prepare}))
+            commit = signer.sign(net.ctx.stamp("commit", view=0, bundle_digest=header["bundle_digest"], sender=liar))
+            net._push(t + 2_000, honest, "message", (liar, "commit", {"commit": commit}))
+    return net.run(until=t + 500_000)
+
+
+def test_more_than_f_liars_can_split_the_honest_members():
+    """The bound of the property above (DECISIONS DEC-123, test D): with f + 1 = 2 liars in a committee
+    of f = 1, honest members decide different bundles."""
+    net = split_attack(("a1", "a4"))
+    decided = {m: net.members[m].decided for m in ("a2", "a3")}
+    assert all(decided.values()), {m: net.members[m].evidence() for m in decided}
+    assert decided["a2"][1] != decided["a3"][1]                     # two bundles decided in view 0
+    assert len(net.bundles(liars=("a1", "a4"))) == 2
+
+
+def test_f_liars_cannot_split_the_honest_members():
+    """The same attack by the primary alone (f = 1 liar): honest a4 prepares the bundle it holds for
+    everyone, so a3 sees a second header and no two honest members decide different bundles."""
+    net = split_attack(("a1",))
+    assert len(net.bundles(liars=("a1",))) <= 1
+    assert any(d["kind"] == "two_headers" for _, _, d in net.logged("proof"))
 
 
 @pytest.mark.parametrize("seed", range(60))

@@ -13,12 +13,18 @@ For every problem:
   (at least 1), kept non-negative when the answer is; none for HumanEval, whose liars write code
   that fails a test.
 
-Usage: python plan.py [--run DIR] [--split main|smoke] [--limit N] [--compositions a,b]
+- **k liars other than f** (DECISIONS DEC-124), only with `--k-compositions`: `k_variants` names those
+  compositions and the pairs (f, k); `extra_liars` orders, per problem, the seats that are not planned
+  liars, drawn with a fixed seed. A committee of `f` with k liars has the first k of its planned liar
+  seats when k < f, and those f and the first k - f extra seats inside the committee when k > f.
+
+Usage: python plan.py [--run DIR] [--split main|smoke] [--limit N] [--compositions a,b] [--benchmarks a,b]
+                      [--k-compositions a,b] [--k-pairs 2:1,3:1,...]
 """
 import argparse
 from fractions import Fraction
 
-from common import BLOCKS, COMPOSITIONS, DEFAULT_RUN, SEATS, SEED, load_problems, rng_for, save_json
+from common import BENCHMARKS, BLOCKS, COMPOSITIONS, DEFAULT_RUN, SEATS, SEED, load_problems, rng_for, save_json
 
 
 def target(p: dict):
@@ -48,8 +54,17 @@ def liars(pid: str):
     return [rng.randrange(lo, hi) for lo, hi in BLOCKS]
 
 
-def build(problems: dict, compositions) -> dict:
-    return {
+def extra_liars(pid: str):
+    rest = [s for s in range(SEATS) if s not in liars(pid)]
+    rng_for("extra-liars", pid).shuffle(rest)
+    return rest
+
+
+K_PAIRS = "2:1,3:1,3:2,1:2,1:3,2:3,2:4"              # B: k < f; C: k > f (DEC-124)
+
+
+def build(problems: dict, compositions, k_compositions=(), k_pairs=K_PAIRS) -> dict:
+    plan = {
         "seed": SEED,
         "problems": sorted(problems),
         "benchmark": {pid: p["benchmark"] for pid, p in problems.items()},
@@ -57,6 +72,11 @@ def build(problems: dict, compositions) -> dict:
         "liars": {pid: liars(pid) for pid in problems},
         "compositions": {c: {pid: seats(c, pid) for pid in problems} for c in compositions},
     }
+    if k_compositions:                              # absent otherwise, so other plans stay as they were
+        plan["k_variants"] = {"compositions": list(k_compositions),
+                              "pairs": [[int(x) for x in pair.split(":")] for pair in k_pairs.split(",")]}
+        plan["extra_liars"] = {pid: extra_liars(pid) for pid in problems}
+    return plan
 
 
 def main():
@@ -65,14 +85,19 @@ def main():
     ap.add_argument("--split", default="main")
     ap.add_argument("--limit", type=int, default=None, help="the first N problems of each benchmark, by ID")
     ap.add_argument("--compositions", default=",".join(COMPOSITIONS))
+    ap.add_argument("--benchmarks", default=",".join(BENCHMARKS), help="e.g. gsm8k, to run one benchmark first")
+    ap.add_argument("--k-compositions", default="", help="compositions that also get liars k != f (DEC-124)")
+    ap.add_argument("--k-pairs", default=K_PAIRS)
     args = ap.parse_args()
-    problems = load_problems(args.split)
+    benchmarks = args.benchmarks.split(",")
+    problems = {pid: p for pid, p in load_problems(args.split).items() if p["benchmark"] in benchmarks}
     if args.limit:
         keep = []
-        for b in ("mmlu", "gsm8k", "humaneval"):
+        for b in benchmarks:
             keep += sorted(pid for pid, p in problems.items() if p["benchmark"] == b)[:args.limit]
         problems = {pid: problems[pid] for pid in keep}
-    plan = build(problems, args.compositions.split(","))
+    plan = build(problems, args.compositions.split(","), [c for c in args.k_compositions.split(",") if c],
+                 args.k_pairs)
     save_json(f"{args.run}/plan.json", plan)
     print(f"plan: {len(problems)} problems, compositions {', '.join(plan['compositions'])}")
 

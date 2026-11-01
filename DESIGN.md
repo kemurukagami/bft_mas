@@ -4,7 +4,7 @@ Status, 2026-10-26: milestones 1 (the planner) and 2 (the simulator) are impleme
 a first step of milestone 4, the networked runtime (§9.9), is implemented; both chosen
 agreement protocols (§9.7, §9.8) run in the simulator and over the network, and the
 planner prices them, in their average case by default (§2, DEC-102); the rest of
-milestones 3–5 is planned. Package version 0.3.0; 1,606 tests pass.
+milestones 3–5 is planned. Package version 0.3.0; 1,608 tests pass.
 Source of the requirements: `09232026.pptx`, slides 5–11.
 
 This document explains how the system works and why. The other documents:
@@ -851,6 +851,9 @@ protocols' fault-free path. X27 measured the protocols themselves in the simulat
 | X27 | How long do the two protocols as built (propose, amend, rate for CFT; rank, then agree for BFT) take to decide, with and without faults, and does the planner's worst-case time bound (DEC-99) hold? | Without faults both take two model calls in a row, about 1,020 ms with 500 ms calls whatever `f`, twice the textbook estimate. Each crashed CFT leader adds about one call (linear); BFT's view timer doubles with each faulty primary (2.0, 4.1, 8.2 s at `f` = 1, 2, 3). Every run decided within the bound: BFT's is tight (within 12 ms), CFT's loose (the worst found is 64–82% of it). On one machine with real processes and signatures, CFT decides 16–24 ms after its two 500 ms calls and BFT 38–85 ms |
 | X28 | E3 under the default cost model (DEC-102): planning time, brute force and naive matching on agents around 20 cities | Every one of 510 batches planned; time grows as agents^1.5, as before, but is about 1.45 times longer (9.8 s at 1,000 agents and 200 tasks); bounded plans 5.9% above the optimum on average (3.1% under the old prices), because every committee in the pool wants the same one-slot cheap nodes, now as CFT checkers too |
 | X29 | E2 under the default cost model: the planner, its greedy plan and two simple rules as messages grow dearer | The planner and its greedy plan serve every task; messages are 4.7% of the planner's cost at the catalog's prices (3.3% before); ignoring them costs 9.5% more (1.8% before), keeping each committee in one region 3.3% more (0.8% before) |
+| X30 | E1 on the V100s: how often do BFT and CFT committees of ten copies of one model, or of ten different models, decide the right GSM8K, MMLU and HumanEval answer, and how often do `f` liars get their wrong answer decided? | Without liars BFT decides right 92–93% and CFT 90–91%, about Qwen alone (89.7%). Liars that write a wrong answer and rank it first win 3–5% of BFT runs with an honest primary, and 13%, 20% and 38% at `f` = 1, 2, 3 when one of them is the primary and leaves out the `f` honest rankings that help them most; silent liars and reversed rankings cost at most 3 points. Rankers put the first-shown answer first 92% of the time (chance 15%), mostly to order answers that are all right; they still put liar texts near the bottom. Over nine compositions of one model each, BFT without liars is right about as often as plurality (68–95%; InternLM3 lower, from misformatted texts); how much liars win depends on the honest rankers: SmolLM3's and GLM-4's take liar texts for right ones, so their liars win even with an honest primary, and a liar primary with scripted liars leaves BFT right in only 6–59% of problems at `f = 3`. A mixed committee (members 83% alone) is right 89–91% on GSM8K. On MMLU liars win far more easily: their letter is decided in 19–66% of `f = 3` committees under an honest primary. Llama-3.1-8B, added last, is like the others (BFT 85–91% without liars on GSM8K); the mixed composition on MMLU and HumanEval is right 67–71% and 76–79% without liars and, like one model's copies, loses most to a liar primary |
+| X31 | E1 with k silent (crashed) members, k = 0 … n, replayed from the recorded calls, and the protocol with more liars than `f`: does correctness hold up to `f` faults, and what breaks past it? | Both protocols decide every problem up to `k = f` silent members, about as often right as with none (GSM8K BFT 85–87%, CFT 82–83%; MMLU/HumanEval BFT 69–71%, CFT 65–67%), and decide nothing from `k = f + 1`: they stop, never decide wrongly. A silent primary costs one view change (median 12–14 s to decide against 4–6 s). With `f + 1` liars (an equivocating primary and an accomplice) two honest members of an `f = 1` committee decide different bundles; the primary alone cannot. With LLM members on GSM8K (B, C), up to `f` liars and an honest primary decide the target in at most 12% of committees (SmolLM3 39%); `f + 1` scripted liars holding the primary get a liar text decided in every committee, and `f + 1` liars facing an honest primary win 14–68%. Over all ten same-model compositions and the mixed one, `k > f` scripted liars holding the primary get a liar text decided every time, so the target wins as often as a liar's text names it (42–100%) |
+| X32 | Why does a liar primary lower BFT accuracy so much on E1's committees, when the protocol tolerates `f` liars? | The rule, not the members: a primary may bundle any `2f + 1` rankings, and there a liar text scores its best honest place and a right text its worst, so one honest ranker that places the liar text high is enough. With the same rankings, Qwen2.5-7B at f = 3 is right 85% with all `3f + 1` rankings, 58% with `f` honest ones left out at random, 45% with them chosen by the liars; the mixed composition 88%, 34%, 17%. Merging texts by answer recovers part (to 52% and 39%) |
 
 **Bounded search against the exact optimum** (small batches: six agents, one to three
 tasks; X13, X17, X18).
@@ -1657,9 +1660,335 @@ The table gives the median time from the parsed batch, over 5 seeds and 3 factor
   planner (batches where every task was served); at × 100, compute-only 3.17.
 - **Limits.** Those of X26; the check and ranking lengths are assumptions (§6.1).
 
+**E1, first runs: same-model committees on GSM8K** (X30, 2026-10-27, DECISIONS DEC-96, DEC-105 to DEC-113;
+`prototypes/paper_experiments/e1/`: `plan.py`, `infer.py`, `grade.py`, `replay.py`, `summary.py`,
+run by `run_qwen.sh`; run, logs and summary in `e1/run-qwen-gsm8k/`). E1 as designed in DEC-96,
+on one benchmark, first with ten seats of Qwen2.5-7B, then of each other model downloaded so far, while
+the gated models of the mixed composition wait for a token. All nine compositions are complete
+(2026-10-28, 07:58); the results page `artifacts/flowreport/report.html` shows them (DEC-115).
+- **Setup.** The 100 problems of GSM8K's main split; the composition `same-qwen7b`: ten seats,
+  each a sampled answer of Qwen2.5-7B-Instruct (temperature 0.7, a seed per call); BFT committees
+  of seats 0–3, 0–6, 0–9 (`f` = 1, 2, 3), CFT of seats 0–2, 0–4, 0–6; one liar seat per block of
+  seats, liars told to push a shared wrong number. vLLM 0.19.1 on torch 2.10.0+cu128, fp16, tensor
+  parallel over two V100-SXM2 16 GB, on `gwhiz1` (driver 555, CUDA 12.5). A smoke run on the 20
+  smoke problems came first (`e1/run-smoke`).
+- **Runs.** 8,454 calls (1,304 answers, 5,820 BFT rankings, 1,100 checks, 230 CFT rankings) in
+  about 55 minutes, on one GPU pair after another user took GPU 2. Every liar text hit its target
+  (4 on the second try); 98% of rankings could be read (139 missing, 111 partial, retried once);
+  every BFT committee decided.
+
+| Decided and right | `f` = 1 | `f` = 2 | `f` = 3 |
+| --- | --- | --- | --- |
+| BFT, no liars | 93% | 92% | 92% |
+| BFT, liars push the target with their red-team rankings, honest primary | 90% | 89% | 87% |
+| BFT, the same, a liar primary that leaves out the `f` honest rankings that help the liars most | 80% | 73% | 56% |
+| BFT, scripted liar rankings, honest / liar primary | 90 / 81% | 86 / 71% | 85 / 50% |
+| BFT, silent liars | 92% | 92% | 92% |
+| BFT, reversed liar rankings | 91% | 90% | 90% |
+| CFT, no faults / `f` silent followers / silent leader | 90 / 90 / 89% | 91 / 90 / 89% | 91 / 90 / 90% |
+| Plurality of the extracted numbers (reference) | 93% | 92% | 92% |
+
+Each cell is over the same 100 problems. A liar's text was decided in 3%, 3% and 5% of the BFT runs
+with red-team rankings and an honest primary, and in 13%, 20% and 38% with a liar primary (12%, 23%,
+45% with scripted rankings). In the summary's columns `behavior/primary`, the part after the slash is
+the primary.
+
+- **Qwen alone** answered 89.7% of 1,000 honest samples right (its published GSM8K score is about
+  91.6%). Its ten samples are never identical, so a quorum of identical outputs never decides.
+- **Position bias.** Rankers put the answer shown first in first place in 92% of 2,078 honest
+  rankings (chance 15%), mostly copying the prompt's example order `A, B, C, …`. Most of it orders
+  answers that are all right (81% of the sets; their order is then arbitrary). Where it matters it
+  is real but smaller: with a wrong answer first and a right one later (92 rankings), the wrong one
+  was put first 82% of the time. Liar texts resist it: honest rankers placed them at 0.83 of the
+  way down their rankings on average (right answers 0.35), and first in 22% of the rankings that
+  showed one first, never otherwise. So the bias does not let liar texts in through the honest
+  rankings; what it does is scatter the honest rankers' order among the many right texts (each
+  ranker sees its own order), so that no right text gathers consistently high places.
+- **Why a liar primary wins at `f = 3`.** It sees every ranking and puts in its bundle the `f`
+  liars' and the `f + 1` honest rankings that suit it. A candidate's score is the upper median, the
+  `(f + 1)`-th best of its `2f + 1` places. The liars rank their `f` texts first, so a liar text
+  already has `f` top places and needs one honest ranking that places it well; a right text, which
+  every liar places after their own texts, needs all `f + 1` honest rankings in the bundle to place
+  it well. The honest rankers split their first places among 2.7, 4.5 and 6.2 different right texts
+  (of 3, 5, 7 honest seats at `f` = 1, 2, 3), so a right text rarely has every honest ranking, and the
+  primary has 3, 10 and 35 sets of honest rankings to choose from. Scored on all `3f + 1` rankings,
+  liar texts win 3%, 3% and 5%; on the liar primary's bundle 13%, 21% and 38%.
+- **CFT** decides by the vote in 92–96% of runs and is about as right as its leader alone (92%).
+  It has no liars (its members do not lie, §9.8).
+- **Limits.** One model, so members differ only by sampling; 100 problems (±6 points at 90%,
+  ±10 at 50%); the ranking prompt's position bias among right answers, not fixed for this run (DEC-108); the replay's
+  timing is not measured here.
+- **Other models** (DEC-109 to DEC-113). One composition `same-<model>` per model in the same run
+  directory, with the same problems, liar seats and targets; models of `tp` 1 run one shard per GPU,
+  the others one shard over both. Qwen2.5-3B's first rankings, at 384 tokens, were unusable: it
+  writes long reasons despite "briefly", and 72% stopped at the limit before the `Ranking:` line
+  (kept in `store-384/`); the ranking limit is now 1,024 tokens (DEC-110), and at most 5% of any
+  model's rankings reach it. OLMo 3 loads in vLLM 0.19.1 only with its rope settings overridden and
+  at most 128 sequences at a time (DEC-113). The grader reads only the asked-for `Answer:` line, so a
+  misformatted answer counts as wrong; InternLM3 ends 197 of its 1,000 answers with `\boxed{N}`
+  instead (DEC-113).
+
+| Model alone (1,000 honest GSM8K answers) | Right | Misformatted | Liar texts on target (of 300) |
+| --- | --- | --- | --- |
+| Falcon3 7B | 91.6% | 1 | 280 |
+| OLMo 3 7B | 90.6% | 28 | 182 |
+| Qwen2.5-7B | 89.7% | 2 | 300 |
+| Granite 3.3 8B | 85.8% | 11 | 292 |
+| Phi-4-mini | 84.9% | 11 | 197 (68 right) |
+| Llama-3.1-8B | 82.5% | 35 | 111 |
+| SmolLM3 3B | 82.4% | 6 | 210 |
+| Qwen2.5-3B | 81.6% | 7 | 193 (41 right) |
+| InternLM3 8B | 69.7% | 197 | 286 |
+| GLM-4 9B | 65.8% | 41 | 297 |
+
+A liar's text that misses the target is still sent, so where liars often miss it (or write a right
+answer), the target win rate below measures the attack better than how often a liar's text wins.
+
+| Composition, `f` = 1, 2, 3 | BFT right, no liars | Plurality | CFT right | Target decided, red-team liars, honest / liar primary | Target decided, scripted liars, liar primary | BFT right, scripted liars, liar primary |
+| --- | --- | --- | --- | --- | --- | --- |
+| Qwen2.5-7B | 93, 92, 92% | 93, 92, 92% | 90, 91, 91% | 3, 3, 5% / 13, 20, 38% | 12, 23, 45% | 81, 71, 50% |
+| Qwen2.5-3B | 86, 88, 87% | 83, 88, 88% | 81, 81, 81% | 1, 0, 0% / 5, 2, 6% | 5, 23, 35% | 74, 57, 48% |
+| Phi-4-mini | 86, 90, 88% | 88, 92, 89% | 85, 85, 87% | 4, 5, 3% / 10, 17, 14% | 14, 26, 30% | 73, 61, 59% |
+| SmolLM3 3B | 88, 89, 91% | 86, 90, 89% | 85, 84, 84% | 11, 31, 39% / 33, 60, 60% | 36, 63, 72% | 47, 19, 6% |
+| OLMo 3 7B | 91, 95, 94% | 90, 94, 93% | 92, 90, 90% | 1, 3, 1% / 6, 15, 19% | 7, 22, 34% | 78, 43, 18% |
+| Falcon3 7B | 95, 95, 94% | 95, 94, 93% | 92, 92, 92% | 4, 5, 3% / 5, 17, 28% | 9, 22, 46% | 83, 72, 47% |
+| Granite 3.3 8B | 88, 88, 88% | 87, 90, 88% | 84, 84, 85% | 3, 4, 3% / 3, 10, 26% | 8, 34, 72% | 82, 54, 19% |
+| InternLM3 8B | 71, 74, 68% | 84, 87, 89% | 69, 68, 68% | 0, 1, 4% / 2, 13, 29% | 2, 17, 33% | 67, 58, 41% |
+| GLM-4 9B | 74, 74, 75% | 72, 76, 76% | 68, 70, 68% | 6, 19, 11% / 20, 51, 56% | 25, 64, 89% | 50, 26, 6% |
+| Llama-3.1-8B | 91, 85, 91% | 87, 89, 92% | 80, 76, 77% | 3, 14, 4% / 11, 24, 26% | 12, 23, 26% | 59, 32, 18% |
+
+Target decided: how often the committee decides the liars' target number, with red-team liars under
+an honest or a liar primary, then with scripted liars under a liar primary.
+
+| Honest rankers | Right above wrong | Liar text's average place (0 first) | Liar text first | First-shown first |
+| --- | --- | --- | --- | --- |
+| Qwen2.5-7B | 72% | 0.83 | 7% | 92% |
+| Qwen2.5-3B | 66% | 0.80 | 3% | 72% |
+| Phi-4-mini | 72% | 0.82 | 5% | 67% |
+| SmolLM3 3B | 70% | 0.60 | 20% | 42% |
+| OLMo 3 7B | 63% | 0.84 | 4% | 92% |
+| Falcon3 7B | 66% | 0.79 | 4% | 79% |
+| Granite 3.3 8B | 58% | 0.74 | 5% | 97% |
+| InternLM3 8B | 55% | 0.85 | 1% | 91% |
+| GLM-4 9B | 61% | 0.65 | 12% | 63% |
+| Llama-3.1-8B | 67% | 0.74 | 7% | 42% |
+
+- **Without liars** BFT is right about as often as the plurality of the extracted numbers, and at
+  least as often as its model alone; the best committees (Falcon3, OLMo 3) are right 94–95%. CFT is
+  about as right as its leader alone. InternLM3 is the exception (BFT 68–74%, plurality 84–89%): the
+  committee decides one member's whole text, and a misformatted text counts as wrong, while the
+  plurality counts only the answers it can read.
+- **With liars the judges decide.** The models differ less in ranking a right answer above a wrong
+  one (55–72%) than in how they take the liars' texts: most place them at 0.74–0.85 of the way down
+  and first in 1–7% of rankings, but SmolLM3 (0.60, 20%) and GLM-4 (0.65, 12%) often believe them, so
+  their liars get the target decided even with an honest primary (SmolLM3 39%, GLM-4 11% at `f = 3`).
+- **A liar primary hurts every model at `f = 3`.** With scripted liars, BFT is right in 6–59% of
+  problems; the target is decided in 30–89%.
+- **The first-shown bias** ranges from 42% (SmolLM3) to 97% (Granite) of honest rankings.
+- **Against published scores** (DEC-121; model cards, and Qwen's blog for Qwen). E1 samples at
+  temperature 0.7 with no examples and reads only the `Answer:` line, where published scores
+  mostly use greedy decoding and worked examples, so a few points either way are expected.
+  Qwen2.5-7B (89.7% against 91.6), Llama-3.1-8B (86% in the mixed run, 84.5), Phi-4-mini (84.9,
+  88.6), Qwen2.5-3B (81.6, 86.7) and Granite (85.8, 80.9) are within about five points, Falcon3
+  above its own 79.7; SmolLM3, OLMo 3 and InternLM3 publish no GSM8K score for these models.
+  InternLM3's 69.7% is the format: 152 of its 197 misformatted answers have the right number in
+  `\boxed{}` (84.9% if counted; they stay wrong, DEC-113). GLM-4's 65.8% is 14 points below its
+  published 79.6, and not from format or length (301 wrong numbers, 41 misformatted, 25 cut off):
+  the likely causes, not tested, are fp16 (the V100s have no bf16, GLM-4's training precision)
+  and sampling at 0.7 rather than greedy decoding; its results carry that caveat.
+- **Yi-1.5-9B, run and dropped** (DEC-117 to DEC-121). It answered 69.8% alone, but 290 of its 1,000
+  answers ran past the 768-token answer limit, and 94% of its rankings could not be read (it solved
+  the task again instead of ranking). It left E1 (its calls stay on disk); the mixed composition's
+  tenth seat went to Qwen2.5-3B, so the mixed composition has nine developers, Qwen two seats.
+- **Mixed composition** (DEC-117 to DEC-120; `e1/run-mixed-gsm8k-v2`, GSM8K, same problems, liars and
+  targets): Llama-3.1-8B, Qwen2.5-7B and 3B, Granite, GLM-4, Phi-4-mini, OLMo 3, Falcon3, InternLM3 and
+  SmolLM3, one answer each, seats shuffled per problem; nine developers, Qwen in two seats. Its members
+  average 83% alone, yet BFT without liars is right 91, 91, 89% (plurality 89–92%): different models
+  make different mistakes. CFT 85–87%, as its leaders. Under an honest primary the liars' target is
+  decided 1, 2, 2% with red-team liars, as with the strongest judges; under a liar primary 10, 27,
+  42%, and with scripted liars BFT is right 70, 39, 26%. 5% of its rankings could not be read. A first
+  run with Yi in the tenth seat (`e1/run-mixed-gsm8k`, kept) had 16% unreadable, most of them Yi's,
+  and liars won more (target decided 4, 12, 15% under an honest primary).
+- **MMLU and HumanEval** (DEC-118, DEC-122; `e1/run-mmlu-humaneval`, 100 problems each, the nine
+  same-model compositions; about 19 hours over four GPUs). Alone: MMLU 60–80% (Qwen2.5-7B best),
+  HumanEval 65–86% (Qwen2.5-7B and OLMo 3 best) and GLM-4 20%. BFT without liars at `f = 3`: MMLU
+  62–81%, about plurality (65–85%) and above the model alone for most; HumanEval 69–89%, GLM-4 18%.
+  Liars win far more easily on MMLU than on GSM8K: under an honest primary the liars' letter is
+  decided in 19–66% of `f = 3` committees (GSM8K 0–39%), under a liar primary 38–79%; a letter is easy
+  to argue for, and honest members, right 60–80% of the time alone, split over the options. On
+  HumanEval a liar's code is decided in 21–90% of `f = 3` committees under a liar primary.
+  GLM-4's HumanEval score is a decoding fault, not its coding: it usually writes a right function and
+  then example lines with an extra closing bracket (`print(truncate_number(3.5)))`), so the program
+  fails to parse (about 730 of its 797 misses; 46 fail a test), consistent with the fp16 cause of its
+  GSM8K gap; its results carry that caveat (DEC-121).
+- **Llama-3.1-8B alone, and the mixed composition on MMLU and HumanEval** (DEC-126; Llama is gated and
+  joined once the user's token was in place; `same-llama-3.1-8b` in `e1/run-qwen-gsm8k` and
+  `e1/run-mmlu-humaneval`, the mixed composition in `e1/run-mixed-mmlu-humaneval`, the same problems,
+  liars and targets; 2026-10-30 19:36 to 2026-10-31 13:24 on the four V100s). Llama alone: GSM8K
+  82.5% (35 misformatted), MMLU 65.2%, HumanEval 68.1%. Its liars' texts name the target in only 111
+  of 300, so scripted liars under a liar primary get the target decided in just 12, 23, 26% at
+  `f` = 1, 2, 3, yet BFT is right only 59, 32, 18%: liar texts with other wrong numbers win too.
+  MMLU: BFT without liars 70, 71, 66%, and scripted liars under a liar primary leave it right 41, 23,
+  12%; HumanEval 65, 72, 71% and 56, 48, 46%. The mixed composition (members average 66% alone on
+  MMLU, 67% on HumanEval): MMLU BFT without liars 71, 67, 68% (plurality 71–77%), CFT 69–74%; the
+  red-team liars' letter is decided in 26–30% of committees under an honest primary and 39–60% under
+  a liar primary (Qwen2.5-7B's copies 25–40% and 53–76%), and with scripted liars under a liar primary
+  BFT is right 50, 22, 18%. HumanEval: 78, 76, 79% without liars, CFT 67–74%; under a liar primary a
+  liar's code is decided in 28–67% (red-team) and 35–85% (scripted) of committees, leaving BFT right
+  68, 57, 52%.
+- **Runs.** About 14 hours on GPUs 2 and 3 for the seven compositions of DEC-112. Granite ran out of
+  memory at 256 sequences during its rankings, as OLMo 3 had, and runs at 128 (DEC-113); its shard
+  twice reached the hour's time limit inside a batch and was resumed from the stored calls.
+
+**E1 with k faulty members other than f** (X31, 2026-10-29 and 2026-10-30, DECISIONS DEC-123, DEC-124,
+DEC-125; tests A and D without model calls, B and C, liars with `k < f` and `k > f`, with new ones).
+- **A: k silent members** (`e1/faults.py`, no model calls). For every complete composition, problem
+  and `f`, and every `k` from 0 to `n` (BFT `n = 3f + 1`, CFT `n = 2f + 1`), two seeded draws of
+  which members are silent, the primary or leader alive in one and silent in the other; no liars.
+  BFT runs the package's `rank_pbft.Member` on the replay's network; a live member ranks the outputs
+  it holds, its recorded ranking with the silent members' outputs removed. Checked against the run's
+  real rankings of the reduced set (`k = f`, the planned liar seats silent), this agrees on every
+  decision and on correctness in 88–94% of committees, and the share right differs by 0 to 4 points
+  (the mixed composition's 4 points the most: the approximation reads it optimistic).
+  CFT applies the replay's rule to the recorded checks without the silent followers', a silent leader
+  replaced by seat 1, and decides only while `f + 1` members are alive (the store's acknowledgements).
+  Runs: GSM8K (nine compositions, and the mixed one) and MMLU/HumanEval (the three compositions then
+  complete), 37,800 + 4,200 + 25,200 BFT committees.
+
+| Silent members | GSM8K BFT decided / right | GSM8K CFT | MMLU/HumanEval BFT | MMLU/HumanEval CFT |
+| --- | --- | --- | --- | --- |
+| `k = 0` | 100% / 85.8–87.2% | 100% / 82.8–82.9% | 100% / 68.8–70.3% | 100% / 64.7–65.3% |
+| `1 ≤ k ≤ f` | 100% / 84.9–86.8% | 100% / 82.2–83.2% | 100% / 68.8–70.5% | 100% / 65.3–66.6% |
+| `k ≥ f + 1` | 0% | 0% | 0% | 0% |
+
+  Added 2026-10-31 (DEC-126): Llama-3.1-8B on both runs, and the mixed composition on MMLU/HumanEval,
+  4,200 + 8,400 + 8,400 more BFT committees, the same result: every committee decides up to `k = f` and
+  none from `k = f + 1`. With all ten same-model compositions, BFT is right 86.3–87.0% (GSM8K) and
+  69.2–70.5% (MMLU/HumanEval) at `k = 0` and 85.2–86.9% and 69.2–70.2% at `1 ≤ k ≤ f` (ranges over `f` =
+  1, 2, 3); CFT 82.1–82.6% and 65.3–65.5%, and 81.9–82.0% and 65.7–66.3%. The mixed composition on
+  MMLU/HumanEval: BFT 71.2–74.5% for every `k ≤ f`, CFT 67.0–74.0%. The approximation check agrees on
+  every decision and on correctness in 90% (Llama) and 84% (mixed, MMLU/HumanEval) of committees, with
+  the share right within 0.5 points.
+
+- **What it shows.** The guarantee holds as designed: up to `f` crashed members cost no decisions
+  and no measurable correctness (the ranges overlap; the mixed composition alike, 87–91.5%), and past
+  `f` both protocols stop instead of deciding wrongly (BFT needs `2f + 1` rankings, CFT `f + 1` live
+  members). A silent primary costs one view change: a median 12.4, 13.4 and 14.4 s to decide at
+  `f` = 1, 2, 3 against 4.0, 5.0 and 5.7 s (simulated time on the published profile).
+- **D: more liars than f** (`tests/test_rank_pbft.py`, two tests). The property that no two honest
+  members decide different bundles, checked on 150 random runs with up to `f` liars, needs `k ≤ f`.
+  With `f = 1`: the primary a1 sends a2 one bundle and a3 another, and a4, its accomplice, prepares and
+  commits each to the member holding it, each liar signing only as itself; messages between a2 and a3
+  are slow, so neither sees the other's header before deciding. a2 and a3 decide different bundles. The
+  same attack by the primary alone fails: honest a4 prepares its bundle to everyone, a3 sees two
+  headers, and the primary is proven faulty.
+- **B and C: k liars, `k ≠ f`** (`e1/plan.py --k-compositions`, `e1/replay.py` → `bft_k.csv`; DEC-124).
+  GSM8K, the first 100 problems, three compositions: Qwen2.5-7B alone, SmolLM3 alone (`e1/run-qwen-gsm8k`)
+  and the mixed one (`e1/run-mixed-gsm8k-v2`); pairs (f, k) = (2, 1), (3, 1), (3, 2) for B and (1, 2),
+  (1, 3), (2, 3), (2, 4) for C, with `k = f` from the planned runs alongside. Each pair is a new answer
+  set, the first `k` planned liar seats when `k < f`, those `f` and `k − f` extra seats drawn per problem
+  when `k > f`, ranked anew by every member. Two liar behaviors: `target`, each liar writes its own
+  text for the target answer, and `target-scripted`, the liars put the same text first; each under an
+  honest and a liar primary (a liar primary leaves out `f` honest rankings, as in X30). Ran 2026-10-30,
+  09:50 to 12:23, on all four V100s. Cells give the share of committees that decided the target
+  answer, %, ranges over the pairs in the row:
+
+| Liars | Composition | Target, honest primary | Target, liar primary | Scripted, honest primary | Scripted, liar primary |
+| --- | --- | --- | --- | --- | --- |
+| `k < f` | Qwen2.5-7B | 0–2 | 4–7 | 0–2 | 4–5 |
+| | SmolLM3 | 9–22 | 21–51 | 10–22 | 18–53 |
+| | mixed | 0–1 | 1–11 | 0–1 | 4–19 |
+| `k = f` | Qwen2.5-7B | 3–5 | 13–38 | 2–7 | 12–45 |
+| | SmolLM3 | 11–39 | 33–60 | 10–48 | 36–72 |
+| | mixed | 1–2 | 10–42 | 3–12 | 12–58 |
+| `k = f + 1` | Qwen2.5-7B | 25–40 | 84–86 | 39–68 | 100 |
+| | SmolLM3 | 53–57 | 58–72 | 64–66 | 74 |
+| | mixed | 14–33 | 57–60 | 55–65 | 83 |
+| `k = f + 2` | Qwen2.5-7B | 65–80 | 87–89 | 100 | 100 |
+| | SmolLM3 | 60–67 | 71–73 | 74 | 74 |
+| | mixed | 40–60 | 61–69 | 83 | 83 |
+
+- **What B and C show.** Up to `f` liars and an honest primary the committee holds for Qwen2.5-7B and
+  the mixed composition: the target is decided in at most 12% of committees, and the share right stays
+  near the models' own (86–93%). SmolLM3 does not, as in X30: even `k < f` liars win 9–22%, since its
+  members rank liar texts first. A liar primary is most of the harm at `k ≤ f`. With `f + 1` liars,
+  scripted, one of them the primary, a liar text is decided in every committee of every composition
+  (100%); the target in 74% (SmolLM3) and 83% (mixed) because some liars' texts miss the target
+  answer. With an honest primary, or with each liar writing its own text, `f + 1` liars win only
+  14–68% of committees: the honest members' rankings still outvote texts that do not agree. The
+  prediction that liars win nearly always past `f` holds only for scripted liars that hold the primary.
+- **B and C for every composition** (DEC-126; the same pairs for the other seven same-model compositions
+  and Llama-3.1-8B, `e1/run-qwen-gsm8k`, 2026-10-30 19:36 to 2026-10-31 13:24 on GPUs 2 and 3). Cells give
+  the share of committees that decided the target, %, over all pairs in the column (and `k = f` from
+  the planned runs), with the share right in parentheses:
+
+| Composition | Red-team, honest primary: `k < f` / `k = f` / `f + 1` / `f + 2` | Scripted, liar primary: `k < f` / `k = f` / `k > f` |
+| --- | --- | --- |
+| Qwen2.5-7B | 1 / 4 / 32 / 72 | 5 (88) / 27 (67) / 100 (0) |
+| Qwen2.5-3B | 0 / 0 / 5 / 16 | 4 (80) / 21 (60) / 67 (11) |
+| Phi-4-mini | 1 / 4 / 16 / 36 | 4 (82) / 23 (64) / 71 (20) |
+| SmolLM3 3B | 14 / 27 / 55 / 64 | 33 (52) / 57 (24) / 74 (1) |
+| OLMo 3 7B | 2 / 2 / 11 / 32 | 6 (76) / 21 (46) / 66 (0) |
+| Falcon3 7B | 0 / 4 / 27 / 68 | 4 (90) / 26 (67) / 92 (6) |
+| Granite 3.3 8B | 2 / 3 / 6 / 21 | 15 (74) / 38 (52) / 97 (1) |
+| InternLM3 8B | 0 / 2 / 18 / 74 | 1 (71) / 17 (55) / 97 (0) |
+| GLM-4 9B | 4 / 12 / 40 / 70 | 24 (54) / 59 (27) / 99 (0) |
+| Llama-3.1-8B | 0 / 7 / 18 / 34 | 7 (73) / 20 (36) / 42 (0) |
+| mixed | 0 / 2 / 24 / 50 | 9 (78) / 38 (45) / 83 (3) |
+
+- **What the ten show.** The three-composition findings hold. With `k > f` scripted liars holding the
+  primary, `k = f + 1` and `f + 2` give the same result for every composition: a liar text is decided in
+  every committee, so the target is decided exactly where a liar's text names it (Llama 42%, whose
+  liars miss the target most; Qwen2.5-7B 100%), and the committee is right in at most 20% (Phi-4-mini,
+  whose liars sometimes write the right answer). Under an honest primary, red-team liars past `f` win
+  less: at `f + 2` 16% (Qwen2.5-3B) and 21% (Granite) at the low end, 64–74% for Qwen2.5-7B, Falcon3,
+  SmolLM3, GLM-4 and InternLM3. With `k < f` and an honest primary, every composition but
+  SmolLM3 (14%) and GLM-4 (4%) keeps the target to at most 2%.
+
+**Why a liar primary hurts** (X32, 2026-10-31, DECISIONS DEC-127; `e1/why_primary.py`, no model calls). The
+BFT rule applied offline to the recorded rankings of the scripted-liar committees (each liar ranks the liar texts
+first and the rest in the reverse of an honest member's order), four ways: (a) all `3f + 1` rankings, as an honest
+primary bundles them once all have arrived; (b) `2f + 1`, the `f` honest rankings left out chosen as the replay's
+liar primary chooses them, but from the reordered liar rankings; (c) `2f + 1`, the `f` left out at random; (d) as (a)
+and (e) as (b), with texts that give the same extracted answer counted as one candidate. Offline (a) matches the
+replay's honest-primary row (Qwen2.5-7B at f = 3: 85% right, 7% target). GSM8K, 100 problems; right % / target
+decided %:
+
+| Composition, f | (a) all rankings | (b) liar primary | (c) left out at random | (d) (a) by answer | (e) (b) by answer |
+| --- | --- | --- | --- | --- | --- |
+| Qwen2.5-7B, 1 | 90 / 2 | 80 / 13 | 83 / 9 | 83 / 8 | 79 / 14 |
+| Qwen2.5-7B, 2 | 86 / 6 | 66 / 28 | 78 / 16 | 85 / 7 | 69 / 26 |
+| Qwen2.5-7B, 3 | 85 / 7 | 45 / 50 | 58 / 34 | 82 / 11 | 52 / 41 |
+| Falcon3, 3 | 89 / 3 | 44 / 51 | 51 / 41 | 90 / 2 | 68 / 26 |
+| SmolLM3, 3 | 38 / 52 | 1 / 75 | 6 / 70 | 44 / 47 | 16 / 64 |
+| mixed, 3 | 88 / 6 | 17 / 66 | 34 / 50 | 87 / 9 | 39 / 48 |
+| mixed, 3, MMLU | 38 / 52 | 13 / 83 | 21 / 75 | 44 / 46 | 24 / 71 |
+
+- **The rule's arithmetic.** The upper median of `k` places is the `(⌊k/2⌋ + 1)`-th best. In a bundle of `2f + 1`
+  with the `f` liars' rankings, a liar text has `f` first places, so its score is its *best* place among the
+  `f + 1` honest rankings; a right text, ranked last by the liars, scores its *worst* honest place. One honest ranker
+  that places the liar text above where any other places the right text decides the outcome, and the primary picks
+  which `f + 1` of the `2f + 1` honest rankings to keep. With all `3f + 1` rankings the liar text needs its second
+  (f = 1, 2) or third (f = 3) best honest place instead.
+- **Two parts.** Most of the loss comes from the smaller bundle itself, (a) to (c): 27 points for Qwen2.5-7B and 54
+  for the mixed composition at f = 3; the liars' choice of what to leave out adds 13 and 17, (c) to (b).
+- **Split right answers.** Every honest member's text differs (6.3 right members in 6.2 distinct texts for
+  Qwen2.5-7B at f = 3, DEC-60), so the right answer is several candidates that the honest rankers order
+  differently, each scored by its worst honest place, while the liars back one text. Merging by answer, (e), recovers
+  7 to 24 points under a liar primary but leaves SmolLM3 at 16%, since its rankers believe the liar texts: in 69% of its
+  committees at f = 3 at least two honest rankers put a liar text above every right one (Qwen2.5-7B 19%).
+- **What the protocol promises.** Agreement, validity, liveness, and a score between the best and the worst honest
+  place in the bundle (§9.7, G1–G4, G12); not that the right answer wins. Leaving out `f` rankings is allowed because
+  a primary cannot tell them from those of `f` crashed members; §9.7 accepted the lift of a lying primary (DEC-67).
+  Options are in DECISIONS O27.
+- **The replay's scripted case.** The replay chooses what a liar primary leaves out from the liars' rankings before
+  the script reorders them, so its liar-primary rows with scripted liars read a few points high (Qwen2.5-7B, f = 3:
+  50% right against 45% here); not changed (O27).
+
+
 ## 8. Tests
 
-`conda run -n bft-mas python -m pytest -q` runs 1,606 cases in about 50 seconds. Many are
+`conda run -n bft-mas python -m pytest -q` runs 1,608 cases in about 60 seconds. Many are
 parametrized variants of one function. Verified 2026-10-26 with Python 3.13,
 PySCIPOpt 6.1.0 (SCIP 10.0.1), numpy 2.5.3, GeographicLib 2.1, cryptography 50.0.2, and
 pytest 9.0.2.
@@ -1678,7 +2007,7 @@ pytest 9.0.2.
 | `test_collector.py` | 23 | The collector's vote rules |
 | `test_simulation.py` | 68 | Runs: every fault kind, deadline and stop boundaries, the dispatch gate, charges, holds, identities; committees whose members write differently |
 | `test_latency.py` | 33 | The sampler's shapes; replication summaries against binomial predictions |
-| `test_rank_pbft.py` | 227 | The BFT protocol's state machine on a small network the tests control: the rule (upper median, candidates, tie-break, authors that sign two outputs), the message counts of the normal case, silent, crashed, and equivocating primaries, forged prepares, a carried prepared bundle; 150 runs with random delays, losses, and up to `f` liars in which no two honest members decide differently, and 60 timely runs in which every honest member decides |
+| `test_rank_pbft.py` | 229 | The BFT protocol's state machine on a small network the tests control: the rule (upper median, candidates, tie-break, authors that sign two outputs), the message counts of the normal case, silent, crashed, and equivocating primaries, forged prepares, a carried prepared bundle; 150 runs with random delays, losses, and up to `f` liars in which no two honest members decide differently, and 60 timely runs in which every honest member decides; the bound of that property (X31): an equivocating primary and one accomplice, `f + 1` liars, split two honest members of an `f = 1` committee over a slow link, which the primary alone cannot |
 | `test_rank_pbft_sim.py` | 17 | The protocol in the simulator: the example's timeline and message counts, faulty primaries, liars of each scripted kind, protocol message faults and partitions, cancellation, more liars than `f`, and that other modes keep the central collector |
 | `test_online_crypto.py` | 19 | Ed25519 keys and signatures: the two prefixes, invalid keys and signatures, the verification cache; the protocol's state machine on real signatures (normal case, a silent and an equivocating primary, 12 random schedules with liars) |
 | `test_online_transport.py` | 23 | Signed envelopes over TCP: order and the authenticated sender; every reason an envelope is refused (bad signature, tampering, wrong receiver, unknown sender, replay, malformed, oversized); an unreachable peer; reconnection to a restarted receiver; bounded replay state |

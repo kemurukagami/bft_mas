@@ -84,16 +84,22 @@ def check_prompt(p: dict, text: str) -> str:
 
 # -- parsers -----------------------------------------------------------------------------------------
 
-_RANKING = re.compile(r"^\W*ranking\W*:(.*)$", re.I | re.M)
+_RANKING = re.compile(r"^\W*ranking\W*:(.*)$", re.I)
 _LETTER = re.compile(r"\b([A-J])\b")
 
 
 def parse_ranking(reply: str, labels: str):
     """(labels best first, status): status is `full` (every label once), `partial`, or `missing`."""
-    lines = _RANKING.findall(reply or "")
-    if not lines:
+    lines = [x for x in (reply or "").splitlines() if x.strip()]
+    found = [i for i, x in enumerate(lines) if _RANKING.match(x)]
+    if not found:
         return [], "missing"
-    order = [x for x in dict.fromkeys(_LETTER.findall(lines[-1])) if x in labels]
+    # the labels on the last `Ranking:` line, or on the next line if it has none (DEC-110)
+    i = found[-1]
+    letters = _LETTER.findall(_RANKING.match(lines[i]).group(1))
+    if not letters and i + 1 < len(lines) and not _RANKING.match(lines[i + 1]):
+        letters = _LETTER.findall(lines[i + 1])
+    order = [x for x in dict.fromkeys(letters) if x in labels]
     if not order:
         return [], "missing"
     return order, "full" if len(order) == len(labels) else "partial"

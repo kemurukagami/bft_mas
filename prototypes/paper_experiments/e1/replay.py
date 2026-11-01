@@ -52,6 +52,7 @@ from bft_mas.workloads import RESULT_POLICIES, canonical_bytes as pkg_canonical,
 POLICY = RESULT_POLICIES["exact-output-v1"]
 BEHAVIORS = (("none", "honest"), ("target", "honest"), ("target", "liar"), ("target-scripted", "honest"),
              ("target-scripted", "liar"), ("silent", "honest"), ("silent", "liar"), ("reversed", "honest"))
+K_BEHAVIORS = (("target", "honest"), ("target", "liar"), ("target-scripted", "honest"), ("target-scripted", "liar"))
 SET_OF = {"none": "honest", "reversed": "honest", "target": "liar", "target-scripted": "liar", "silent": "silent"}
 US = 1000
 
@@ -192,70 +193,88 @@ def liar_call(run: Run, comp, pid, seat, text):
     return None
 
 
+def bft_case(run: Run, comp: str, pid: str, f: int, behavior: str, who: str, lying, kind: str):
+    """The row of one BFT committee of `f`: `lying` are the liar seats, `kind` the set its members rank; None
+    while a text is missing."""
+    p, target = run.problems[pid], run.plan["targets"][pid]
+    honest_texts = {s: run.honest(comp, pid, s) for s in range(3 * f + 1)}
+    liar_texts = {s: (run.liar(comp, pid, s) or (None, None)) for s in lying}
+    if any(t is None for t in honest_texts.values()) or any(t is None for t, _ in liar_texts.values()):
+        return None
+    model_of = {s: run.seats(comp, pid)[s] for s in range(3 * f + 1)}
+    answer_calls = {s: run.calls.get(answer_id(m, pid, k)) for s, (m, k) in model_of.items()}
+    texts = dict(honest_texts)
+    if behavior in ("target", "target-scripted"):
+        texts.update({s: liar_texts[s][0] for s in lying})
+    alive = [s for s in texts if not (behavior == "silent" and s in lying)]
+    if behavior == "none":
+        alive, primary = list(texts), 0
+    else:
+        primary = lying[0] if who == "liar" else min(s for s in texts if s not in lying)
+    orders, statuses, rank_us = {}, Counter(), {}
+    distinct = {text_digest(texts[s]) for s in alive}
+    for s in alive:
+        job = f"rank:{comp}:{pid}:f{f}:{kind}:s{s}"
+        if len(distinct) == 1:
+            orders[s], status = list(distinct), "trivial"
+        else:
+            orders[s], status = recorded_order(run, job, text_digest(texts[s]))
+        statuses[status] += 1
+        if status == "absent":
+            orders[s] = None
+        rank_us[s] = int(sum(run_ms(c) for c in (run.calls.get(job), run.calls.get(job + ":r1")) if c) * US)
+    behaviors, liar_digests = {}, {text_digest(texts[s]) for s in lying}
+    if behavior == "reversed":
+        for s in lying:
+            if orders.get(s):
+                orders[s] = list(reversed(orders[s]))
+    if behavior == "target-scripted":
+        reference = next((orders[s] for s in sorted(alive) if s not in lying and orders.get(s)), None)
+        for s in lying:
+            orders[s] = list(reference or sorted(distinct))
+            behaviors[s] = Byzantine("e1", "e1", f"s{s}", favor=tuple(f"s{x}" for x in lying))
+    if who == "liar" and behavior in ("target", "target-scripted"):
+        omit = choose_omit({s: o for s, o in orders.items() if o}, [s for s in alive if s not in lying], f,
+                           liar_digests)
+        prior = behaviors.get(primary)
+        behaviors[primary] = Byzantine("e1", "e1", f"s{primary}", favor=prior.favor if prior else (),
+                                       omit=tuple(f"s{x}" for x in omit))
+    run_us = {s: int(run_ms(liar_call(run, comp, pid, s, texts[s]) if behavior.startswith("target") and s in lying
+                            else answer_calls[s]) * US) for s in alive}
+    result, at, views = Net(f, texts, orders, alive, primary, behaviors, run_us, rank_us).run()
+    winners = sorted(s for s in alive if result is not None and text_digest(texts[s]) == result)
+    verdict = run.verdict(pid, texts[winners[0]]) if winners else None
+    return dict(
+        comp=comp, pid=pid, benchmark=p["benchmark"], f=f, behavior=behavior, primary=who,
+        decided=int(result is not None), correct=int(bool(verdict and verdict["correct"])),
+        liar_win=int(result is not None and result in liar_digests and behavior.startswith("target")),
+        target_win=int(bool(verdict and target is not None and verdict["extracted"] == target)),
+        time_ms=round(at / US, 1) if at is not None else "", views=views, winner_seats=" ".join(map(str, winners)),
+        winner_models=" ".join(model_of[s][0] for s in winners), distinct=len(distinct),
+        rankings_full=statuses["full"] + statuses["trivial"], rankings_partial=statuses["partial"],
+        rankings_default=statuses["default"], rankings_absent=statuses["absent"],
+        liar_status=" ".join(liar_texts[s][1] for s in lying) if behavior.startswith("target") else "")
+
+
 def bft_rows(run: Run, comp: str, pid: str):
-    p, rows = run.problems[pid], []
-    target = run.plan["targets"][pid]
+    rows = []
     for f in SIZES:
-        lying = run.liars(pid, f)
-        honest_texts = {s: run.honest(comp, pid, s) for s in range(3 * f + 1)}
-        liar_texts = {s: (run.liar(comp, pid, s) or (None, None)) for s in lying}
-        if any(t is None for t in honest_texts.values()) or any(t is None for t, _ in liar_texts.values()):
-            continue
-        model_of = {s: run.seats(comp, pid)[s] for s in range(3 * f + 1)}
-        answer_calls = {s: run.calls.get(answer_id(m, pid, k)) for s, (m, k) in model_of.items()}
         for behavior, who in BEHAVIORS:
-            kind = SET_OF[behavior]
-            texts = dict(honest_texts)
-            if behavior in ("target", "target-scripted"):
-                texts.update({s: liar_texts[s][0] for s in lying})
-            alive = [s for s in texts if not (behavior == "silent" and s in lying)]
-            if behavior == "none":
-                alive, primary = list(texts), 0
-            else:
-                primary = lying[0] if who == "liar" else min(s for s in texts if s not in lying)
-            orders, statuses, rank_us = {}, Counter(), {}
-            distinct = {text_digest(texts[s]) for s in alive}
-            for s in alive:
-                job = f"rank:{comp}:{pid}:f{f}:{kind}:s{s}"
-                if len(distinct) == 1:
-                    orders[s], status = list(distinct), "trivial"
-                else:
-                    orders[s], status = recorded_order(run, job, text_digest(texts[s]))
-                statuses[status] += 1
-                if status == "absent":
-                    orders[s] = None
-                rank_us[s] = int(sum(run_ms(c) for c in (run.calls.get(job), run.calls.get(job + ":r1")) if c) * US)
-            behaviors, liar_digests = {}, {text_digest(texts[s]) for s in lying}
-            if behavior == "reversed":
-                for s in lying:
-                    if orders.get(s):
-                        orders[s] = list(reversed(orders[s]))
-            if behavior == "target-scripted":
-                reference = next((orders[s] for s in sorted(alive) if s not in lying and orders.get(s)), None)
-                for s in lying:
-                    orders[s] = list(reference or sorted(distinct))
-                    behaviors[s] = Byzantine("e1", "e1", f"s{s}", favor=tuple(f"s{x}" for x in lying))
-            if who == "liar" and behavior in ("target", "target-scripted"):
-                omit = choose_omit({s: o for s, o in orders.items() if o}, [s for s in alive if s not in lying], f,
-                                   liar_digests)
-                prior = behaviors.get(primary)
-                behaviors[primary] = Byzantine("e1", "e1", f"s{primary}", favor=prior.favor if prior else (),
-                                               omit=tuple(f"s{x}" for x in omit))
-            run_us = {s: int(run_ms(liar_call(run, comp, pid, s, texts[s]) if behavior.startswith("target") and s in lying
-                                    else answer_calls[s]) * US) for s in alive}
-            result, at, views = Net(f, texts, orders, alive, primary, behaviors, run_us, rank_us).run()
-            winners = sorted(s for s in alive if result is not None and text_digest(texts[s]) == result)
-            verdict = run.verdict(pid, texts[winners[0]]) if winners else None
-            rows.append(dict(
-                comp=comp, pid=pid, benchmark=p["benchmark"], f=f, behavior=behavior, primary=who,
-                decided=int(result is not None), correct=int(bool(verdict and verdict["correct"])),
-                liar_win=int(result is not None and result in liar_digests and behavior.startswith("target")),
-                target_win=int(bool(verdict and target is not None and verdict["extracted"] == target)),
-                time_ms=round(at / US, 1) if at is not None else "", views=views, winner_seats=" ".join(map(str, winners)),
-                winner_models=" ".join(model_of[s][0] for s in winners), distinct=len(distinct),
-                rankings_full=statuses["full"] + statuses["trivial"], rankings_partial=statuses["partial"],
-                rankings_default=statuses["default"], rankings_absent=statuses["absent"],
-                liar_status=" ".join(liar_texts[s][1] for s in lying) if behavior.startswith("target") else ""))
+            row = bft_case(run, comp, pid, f, behavior, who, run.liars(pid, f), SET_OF[behavior])
+            if row is None:
+                break
+            rows.append(row)
+    return rows
+
+
+def bft_k_rows(run: Run, comp: str, pid: str):
+    """DEC-124: committees of f with k liars other than f (written to `bft_k.csv`, column `k`)."""
+    rows = []
+    for f, k in run.k_pairs(comp):
+        for behavior, who in K_BEHAVIORS:
+            row = bft_case(run, comp, pid, f, behavior, who, run.liar_seats(pid, f, k), f"liar-k{k}")
+            if row is not None:
+                rows.append(dict(row, k=k))
     return rows
 
 
@@ -372,7 +391,7 @@ def _init(run_dir):
 
 def _work(item):
     comp, pid = item
-    return bft_rows(_RUN, comp, pid), cft_rows(_RUN, comp, pid), base_rows(_RUN, comp, pid)
+    return bft_rows(_RUN, comp, pid), cft_rows(_RUN, comp, pid), base_rows(_RUN, comp, pid), bft_k_rows(_RUN, comp, pid)
 
 
 def write(path, rows):
@@ -395,8 +414,8 @@ def main():
     items = [(c, pid) for c in run.plan["compositions"] for pid in run.plan["problems"]]
     with Pool(args.workers, initializer=_init, initargs=(args.run,)) as pool:
         parts = pool.map(_work, items, chunksize=4)
-    bft, cft, base = ([r for part in parts for r in part[i]] for i in range(3))
-    for name, rows in (("bft", bft), ("cft", cft), ("base", base)):
+    bft, cft, base, bft_k = ([r for part in parts for r in part[i]] for i in range(4))
+    for name, rows in (("bft", bft), ("cft", cft), ("base", base), ("bft_k", bft_k)):
         write(f"{args.run}/{name}.csv", rows)
     print(f"replayed: {len(bft)} BFT, {len(cft)} CFT and {len(base)} baseline rows")
 
