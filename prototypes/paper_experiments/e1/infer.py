@@ -12,7 +12,10 @@
   name and shard).
 - Backends: `vllm` (the V100 machines: fp16, the model's tensor-parallel size, a per-call seed), and
   `stub` (this machine: no model; `stub.py` writes plausible replies, to test the pipeline).
-Every stored call has the reply, its token counts, finish reason, time, sampling and engine.
+Every stored call has the reply, its token counts, finish reason, time, sampling and engine. A call that asks for
+log-probabilities (AlpacaEval's judge, DEC-137) also stores the first token's (`top_logprobs`). A call's `max_tokens`
+is clipped so that prompt and reply fit `MAX_MODEL_LEN` (`max_tokens_used`); a prompt that cannot fit gets an empty
+reply with `finish_reason` `too-long` instead of stopping the batch (DEC-137).
 """
 import argparse
 import hashlib
@@ -33,19 +36,44 @@ class VllmBackend:
         self.SamplingParams = SamplingParams
         self.chat_kwargs = spec.get("chat")
         self.llm = LLM(model=spec["repo"], revision=spec.get("revision"), tensor_parallel_size=spec["tp"],
-                       dtype="half", max_model_len=MAX_MODEL_LEN, gpu_memory_utilization=0.90, seed=0,
+                       dtype="half", max_model_len=MAX_MODEL_LEN, gpu_memory_utilization=float(os.environ.get("E1_GPU_UTIL", "0.90")), seed=0,   # DEC-144
                        **spec.get("engine", {}))
         self.info = dict(name="vllm", version=vllm.__version__, repo=spec["repo"], revision=spec.get("revision"),
                          dtype="float16", tp=spec["tp"], gpus=os.environ.get("CUDA_VISIBLE_DEVICES"))
 
+    def _room(self, job) -> int:
+        """Tokens left for the reply: the context less the prompt's tokens and a margin for the chat template."""
+        text = (job.get("system") or "") + job["prompt"]
+        try:
+            n = len(self.llm.get_tokenizer().encode(text))
+        except Exception:                                             # a tokenizer without `encode(text)`
+            n = len(text) // 2
+        return MAX_MODEL_LEN - n - 128
+
     def generate(self, jobs):
-        convs = [[{"role": "user", "content": j["prompt"]}] for j in jobs]
-        params = [self.SamplingParams(**j["sampling"]) for j in jobs]
+        rooms = [self._room(j) for j in jobs]
+        fit = [i for i, room in enumerate(rooms) if room >= 16]
+        out = [dict(text="", prompt_tokens=None, output_tokens=0, finish_reason="too-long", max_tokens_used=0)
+               for _ in jobs]
+        if not fit:
+            return out
+        convs = [([{"role": "system", "content": jobs[i]["system"]}] if "system" in jobs[i] else [])
+                 + [{"role": "user", "content": jobs[i]["prompt"]}] for i in fit]
+        used = [min(jobs[i]["sampling"]["max_tokens"], rooms[i]) for i in fit]
+        params = [self.SamplingParams(**dict(jobs[i]["sampling"], max_tokens=m)) for i, m in zip(fit, used)]
         kwargs = {"chat_template_kwargs": self.chat_kwargs} if self.chat_kwargs else {}
         outs = self.llm.chat(convs, sampling_params=params, use_tqdm=False, **kwargs)
-        return [dict(text=o.outputs[0].text, prompt_tokens=len(o.prompt_token_ids),
-                     output_tokens=len(o.outputs[0].token_ids), finish_reason=o.outputs[0].finish_reason)
-                for o in outs]
+        for i, m, o in zip(fit, used, outs):
+            c = o.outputs[0]
+            out[i] = dict(text=c.text, prompt_tokens=len(o.prompt_token_ids), output_tokens=len(c.token_ids),
+                          finish_reason=c.finish_reason)
+            if m != jobs[i]["sampling"]["max_tokens"]:
+                out[i]["max_tokens_used"] = m
+            if jobs[i]["sampling"].get("logprobs") and c.logprobs:
+                out[i]["top_logprobs"] = sorted(
+                    (dict(token=lp.decoded_token, token_id=tid, logprob=lp.logprob) for tid, lp in c.logprobs[0].items()),
+                    key=lambda t: -t["logprob"])
+        return out
 
 
 def shard_of(job_id: str, n: int) -> int:
@@ -55,7 +83,7 @@ def shard_of(job_id: str, n: int) -> int:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", default=str(DEFAULT_RUN))
-    ap.add_argument("--round", required=True, choices=ROUNDS)
+    ap.add_argument("--round", required=True, choices=ROUNDS)                   # `judge`: MT-Bench's judge (DEC-131)
     ap.add_argument("--model", required=True, choices=sorted(MODELS))
     ap.add_argument("--backend", default="vllm", choices=("vllm", "stub"))
     ap.add_argument("--budget-s", type=float, default=280)

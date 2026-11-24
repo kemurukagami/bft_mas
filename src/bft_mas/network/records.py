@@ -1,10 +1,11 @@
 """Immutable inputs of the networked runtime. Built only by `interfaces/deployment.py`, which
 validates every field."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 
 from bft_mas.domain import PlanningSnapshot, stable_id, to_data
+from bft_mas.simulation.records import RankBroadcast
 
 CENTRAL_BACKEND = "central-net-v1"        # members report to the orchestrator's collector (as central-sim-v1)
 RANK_PBFT_BACKEND = "rank-pbft-net-v1"    # BFT committees run DESIGN.md section 9.7 (as rank-pbft-sim-v1)
@@ -48,6 +49,8 @@ class RankPbftTiming:
     output_wait_ms: int
     ranking_wait_ms: int
     view_timeout_ms: int
+    # rankings to every member (`bft_rank_broadcast`, DEC-153); left out of the identity when absent
+    broadcast: RankBroadcast | None = field(default=None, metadata={"omit": None})
 
 
 @dataclass(frozen=True)

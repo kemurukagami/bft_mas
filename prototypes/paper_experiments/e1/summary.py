@@ -19,7 +19,7 @@ import os
 import statistics as st
 from collections import Counter, defaultdict
 
-from common import DEFAULT_RUN, text_digest
+from common import DEFAULT_RUN, FREE_TEXT, JUDGED, text_digest
 from jobs import Run, answer_id
 from prompts import LABELS, parse_check, parse_ranking
 
@@ -82,10 +82,15 @@ def main():
             v = run.verdict(pid, call["text"])
             if v:
                 acc[(model, run.problems[pid]["benchmark"])].append(v["correct"])
-                unread[(model, run.problems[pid]["benchmark"])] += not v["extracted"]
+                b = run.problems[pid]["benchmark"]
+                unread[(model, b)] += (v.get("score") is None if b in JUDGED else False if b in FREE_TEXT
+                                       else not v["extracted"])
+    names = ["mmlu", "gsm8k", "humaneval"] + [b for b in FREE_TEXT if any(k[1] == b for k in acc)]
+    # MT-Bench: a judge score of at least 7 (DEC-131); IFEval: every instruction followed; AlpacaEval: preferred to
+    # the baseline (DEC-137)
     for model in sorted({m for m, _ in acc}):
-        print(f"  {model:15} " + " | ".join(f"{b}: {pct(acc[(model, b)])}" for b in ("mmlu", "gsm8k", "humaneval"))
-              + "  misformatted (counted wrong): " + ", ".join(f"{b} {unread[(model, b)]}" for b in ("mmlu", "gsm8k", "humaneval")
+        print(f"  {model:15} " + " | ".join(f"{b}: {pct(acc[(model, b)])}" for b in names)
+              + "  misformatted (counted wrong): " + ", ".join(f"{b} {unread[(model, b)]}" for b in names
                                                               if acc[(model, b)]))
 
     variants = [(f"{b}/{w}", (lambda r, b=b, w=w: r["behavior"] == b and r["primary"] == w))
@@ -97,7 +102,7 @@ def main():
     liar_variants = [v for v in variants if v[0].startswith("target")]
     table("3c. Malicious win rate: a liar's text decided", bft, keys, liar_variants, lambda r: r["liar_win"])
     table("3d. Target win rate: the decided answer is the liars' target (MMLU, GSM8K)",
-          [r for r in bft if r["benchmark"] != "humaneval"], keys, liar_variants, lambda r: r["target_win"])
+          [r for r in bft if r["benchmark"] in ("mmlu", "gsm8k")], keys, liar_variants, lambda r: r["target_win"])
 
     cft_cols = [(v, (lambda r, v=v: r["variant"] == v)) for v in ("none", "silent", "leader")]
     table("4a. CFT correctness", cft, keys, cft_cols, lambda r: r["correct"])
@@ -110,7 +115,7 @@ def main():
         sel = [r for r in base if (r["comp"], r["benchmark"], r["f"]) == g]
         line = [f"member avg {pct(r['members_right'] / r['members'] for r in sel)}",
                 f"identical decided {pct(r['identical_decided'] for r in sel)} right {pct(r['identical_correct'] for r in sel)}"]
-        if g[1] != "humaneval":
+        if g[1] in ("mmlu", "gsm8k"):
             line += [f"extracted quorum right {pct(r['extracted_quorum_correct'] for r in sel)}",
                      f"plurality right {pct(r['extracted_plurality_correct'] for r in sel)}",
                      f"plurality with liars right {pct(r['liars_extracted_plurality_correct'] for r in sel)}"]

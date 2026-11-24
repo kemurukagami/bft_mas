@@ -9,7 +9,7 @@ the client only once `f + 1` members hold it (the store), so the next member in 
 take over from a leader that crashed or is too slow, and the client never receives two different answers.
 Members do not lie; at most `f` crash, the leader included.
 
-A `Member` is a state machine independent of the engine, like `rank_pbft.Member`: each handler takes the time
+A `Member` is a state machine independent of the engine, like `bft.Member`: each handler takes the time
 and one input and returns actions for the engine to carry out. Nothing here reads a clock or draws a random
 number. Its model calls (the run, a check, a ranking) are actions; the engine makes the call and reports the
 result back.

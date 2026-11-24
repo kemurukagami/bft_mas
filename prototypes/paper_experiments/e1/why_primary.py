@@ -14,7 +14,7 @@ class Captured(Exception):
 
 cap = {}
 class Rec:
-    def __init__(self, f, texts, orders, alive, primary, behaviors, run_us, rank_us):
+    def __init__(self, f, texts, orders, alive, primary, behaviors, run_us, rank_us, broadcast=False):
         cap.update(f=f, texts=texts, orders=dict(orders), alive=alive)
         raise Captured
 replay.Net = Rec

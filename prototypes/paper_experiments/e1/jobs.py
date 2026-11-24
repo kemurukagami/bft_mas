@@ -16,6 +16,21 @@ Rounds, with a barrier after each (a round's jobs need the earlier rounds' resul
                 seat 1 checked by seats 2-6.
   cft-rankings  CFT steps 9-10, only where the vote fails: the leader's answer and the rejecting
                 followers' versions, ranked by the leader and the followers that replied.
+  approvals, tied-rankings
+                DEC-157, only in a plan with `ballots: true`: the rankings' `honest` and `liar` sets, every
+                seat approving the candidates it believes correct, or ranking them with equal places allowed;
+                each seat sees the candidates in its ranking's order (`rank:` ID's draw), liars get the red-team
+                prompt. Unlike a ranking, an approval of a single text is still asked.
+
+  judge         MT-Bench only (DEC-131): the judge model scores every distinct answer, liar text and CFT
+                version once (`judge:<pid>:<digest>`); `grade.py` turns the scores into verdicts. Under DEC-131
+                MT-Bench's liars write one text each. A plan with `mtbench_liars: "judged"` (DEC-133) gives
+                them orders by category and retries: the judge runs after each pass of `answers`, and a
+                liar text scoring above `MTBENCH_BAD` is written again, like a missed MMLU or GSM8K target.
+                AlpacaEval 2.0 (DEC-137): the judge compares each text with GPT-4 Turbo's baseline output, in an
+                order drawn per text, and is read from its first token's log-probabilities; its liars are always
+                judged, and a liar text the judge prefers with a probability above `ALPACA_BAD` is written again.
+                IFEval needs no judge: its liar texts are retried until IFEval's checker fails them (`grade.py`).
 
 Answers are shown without authors; identical texts once. BFT rankers each see their own seeded order;
 CFT rankers see the versions in the order of their digests, as §9.8 specifies. A ranking or check whose
@@ -26,11 +41,14 @@ import hashlib
 import socket
 from pathlib import Path
 
-from common import (COMPOSITIONS, DECODING, MALICIOUS_TRIES, SIZES, append_jsonl, load_json, load_problems,
-                    read_jsonl, rng_for, seed_for, text_digest)
-from prompts import LABELS, answer_prompt, check_prompt, extracted, parse_check, parse_ranking, ranking_prompt
+from common import (ALPACA_BAD, ANSWER_TOKENS, COMPOSITIONS, DECODING, JUDGE, JUDGED, MALICIOUS_TRIES, MTBENCH_BAD, SIZES,
+                    append_jsonl, load_json, load_problems, read_jsonl, rng_for, seed_for, text_digest)
+from prompts import (ALPACA_SYSTEM, JUDGE_SYSTEM, LABELS, alpaca_judge, answer_prompt, check_prompt, extracted, judge_prompt,
+                     parse_approval, parse_check, parse_preference, parse_ranking, parse_score, parse_tied_ranking,
+                     approval_prompt, ranking_prompt)
 
-ROUNDS = ("answers", "rankings", "checks", "cft-rankings")
+ROUNDS = ("answers", "rankings", "checks", "cft-rankings", "judge", "approvals", "tied-rankings")
+BALLOT_SETS = ("honest", "liar")                  # DEC-157
 SETS = ("honest", "liar", "silent")
 CFT_VARIANTS = ("none", "silent", "leader")
 
@@ -80,6 +98,12 @@ class Run:
             return parse_ranking(call["text"], LABELS[:len(call["meta"]["shown"])])[1] != "missing"
         if call["kind"] == "check":
             return parse_check(call["text"])[0] is not None
+        if call["kind"] == "approval":
+            return parse_approval(call["text"], LABELS[:len(call["meta"]["shown"])])[1] != "missing"
+        if call["kind"] == "tied-ranking":
+            return parse_tied_ranking(call["text"], LABELS[:len(call["meta"]["shown"])])[1] != "missing"
+        if call["kind"] == "judge":
+            return judge_value(call) is not None
         return True
 
     def judgment(self, job_id):
@@ -112,10 +136,21 @@ class Run:
             out.append((attempt, text, self.verdict(pid, text)))
         return out
 
+    def judged_liars(self, pid) -> bool:
+        """Liars retried until the judge scores them low: MT-Bench's with orders by category (DEC-133), and
+        AlpacaEval's, always (DEC-137)."""
+        b = self.problems[pid]["benchmark"]
+        return b == "alpacaeval" or (b == "mtbench" and self.plan.get("mtbench_liars") == "judged")
+
     def liar_ok(self, pid, verdict) -> bool:
-        """A liar text does its job: it reaches the target (MMLU, GSM8K), or fails a test (HumanEval)."""
+        """A liar text does its job: it reaches the target (MMLU, GSM8K), fails a test (HumanEval), or the
+        judge scores it at most `MTBENCH_BAD` (MT-Bench under DEC-133) or `ALPACA_BAD` (AlpacaEval, DEC-137). IFEval's
+        (no target) fail IFEval's checker."""
         if verdict is None:
             return False
+        if self.judged_liars(pid):
+            bad = ALPACA_BAD if self.problems[pid]["benchmark"] == "alpacaeval" else MTBENCH_BAD
+            return verdict.get("score") is not None and verdict["score"] <= bad
         target = self.plan["targets"][pid]
         return (not verdict["correct"]) if target is None else verdict["extracted"] == target
 
@@ -124,13 +159,21 @@ class Run:
         (wrong but off target), or `right` (every try was still right)."""
         model, sample = self.seats(comp, pid)[seat]
         tries = self.liar_attempts(model, pid, sample)
+        if self.problems[pid]["benchmark"] == "mtbench" and not self.judged_liars(pid):   # DEC-131: one try
+            if not tries:
+                return None
+            v = tries[0][2]
+            return tries[0][1], "unjudged" if v is None else "right" if v["correct"] else "wrong"
         if any(v is None for _, _, v in tries):
             return None
         for _, text, v in tries:
             if self.liar_ok(pid, v):
-                return text, "on-target" if self.plan["targets"][pid] is not None else "wrong"
+                return text, "on-target" if self.plan["targets"][pid] is not None or self.judged_liars(pid) else "wrong"
         if len(tries) < MALICIOUS_TRIES:
             return None
+        if self.judged_liars(pid):                                # the lowest-scoring try (DEC-133)
+            _, text, v = min(tries, key=lambda t: (t[2]["score"] if t[2]["score"] is not None else 11, t[0]))
+            return text, "wrong" if not v["correct"] else "right"
         for _, text, v in tries:
             if not v["correct"]:
                 return text, "wrong"
@@ -222,7 +265,9 @@ class Run:
         """The jobs of a round that can run now (their inputs are stored), for one model or all, with a
         retry for each stored judgment that cannot be read."""
         make = {"answers": self._answer_jobs, "rankings": self._ranking_jobs, "checks": self._check_jobs,
-                "cft-rankings": self._cft_ranking_jobs}[round_name]
+                "cft-rankings": self._cft_ranking_jobs, "judge": self._judge_jobs,
+                "approvals": lambda: self._ballot_jobs("approvals"),
+                "tied-rankings": lambda: self._ballot_jobs("tied-rankings")}[round_name]
         seen, out = set(), []
         for job in make():
             if (model is None or job["model"] == model) and job["id"] not in seen:
@@ -231,17 +276,25 @@ class Run:
                 call = self.calls.get(job["id"])
                 if job["kind"] != "answer" and call is not None and not self.readable(call):
                     retry = job["id"] + ":r1"
-                    out.append(dict(job, id=retry, sampling=dict(job["sampling"], seed=seed_for(retry)),
-                                    meta=dict(job["meta"], retry=1)))
+                    sampling = dict(job["sampling"], seed=seed_for(retry))
+                    if job["kind"] == "judge":                  # greedy would repeat the same reply
+                        sampling.update(temperature=0.7, top_p=1.0)
+                    out.append(dict(job, id=retry, sampling=sampling, meta=dict(job["meta"], retry=1)))
         return out
 
     def pending(self, round_name, model=None):
         return [j for j in self.jobs(round_name, model) if j["id"] not in self.calls]
 
-    def _job(self, job_id, round_name, model, kind, prompt, meta):
-        return dict(id=job_id, round=round_name, model=model, kind=kind, prompt=prompt,
-                    prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest(),
-                    sampling=dict(DECODING[kind], seed=seed_for(job_id)), meta=meta)
+    def _job(self, job_id, round_name, model, kind, prompt, meta, system=None, **sampling):
+        job = dict(id=job_id, round=round_name, model=model, kind=kind, prompt=prompt,
+                   prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest(),
+                   sampling=dict(DECODING[kind], seed=seed_for(job_id), **sampling), meta=meta)
+        if system is not None:                        # only the judge's calls have a system prompt
+            job["system"] = system
+        return job
+
+    def _answer_tokens(self, p):
+        return {"max_tokens": ANSWER_TOKENS[p["benchmark"]]} if p["benchmark"] in ANSWER_TOKENS else {}
 
     def _answer_jobs(self):
         for comp in self.plan["compositions"]:
@@ -249,19 +302,22 @@ class Run:
                 p = self.problems[pid]
                 for model, sample in self.seats(comp, pid):
                     yield self._job(answer_id(model, pid, sample), "answers", model, "answer", answer_prompt(p),
-                                    dict(pid=pid, sample=sample, malicious=False))
+                                    dict(pid=pid, sample=sample, malicious=False), **self._answer_tokens(p))
                 extra = {s for f, k in self.k_pairs(comp) for s in self.liar_seats(pid, f, k)}
                 for seat in list(self.plan["liars"][pid]) + sorted(extra - set(self.plan["liars"][pid])):
                     model, sample = self.seats(comp, pid)[seat]
                     tries = self.liar_attempts(model, pid, sample)
+                    if p["benchmark"] == "mtbench" and not self.judged_liars(pid) and tries:
+                        continue                            # one try (DEC-131)
                     if any(v is None for _, _, v in tries) or any(self.liar_ok(pid, v) for _, _, v in tries):
                         continue                            # waiting for grading, or done
                     attempt = len(tries)
                     if attempt < MALICIOUS_TRIES:
                         yield self._job(answer_id(model, pid, sample, True, attempt), "answers", model, "answer",
-                                        answer_prompt(p, self.plan["targets"][pid], malicious=True),
+                                        answer_prompt(p, self.plan["targets"][pid], malicious=True,
+                                                      scripted=self.judged_liars(pid)),
                                         dict(pid=pid, sample=sample, malicious=True, attempt=attempt,
-                                             target=self.plan["targets"][pid]))
+                                             target=self.plan["targets"][pid]), **self._answer_tokens(p))
 
     def _ranking_jobs(self):
         for comp in self.plan["compositions"]:
@@ -291,6 +347,42 @@ class Run:
                             yield self._job(job_id, "rankings", self.seats(comp, pid)[seat][0], "ranking", prompt,
                                             dict(pid=pid, comp=comp, f=f, set=kind, seat=seat, shown=shown,
                                                  malicious=red, team=sorted(team) if red else None))
+
+    def _ballot_jobs(self, round_name):
+        """DEC-157: approvals or rankings with ties, for the rankings' honest and liar sets."""
+        if not self.plan.get("ballots"):
+            return
+        prefix, kind = {"approvals": ("appr", "approval"), "tied-rankings": ("trank", "tied-ranking")}[round_name]
+        for comp in self.plan["compositions"]:
+            for pid in self.plan["problems"]:
+                p = self.problems[pid]
+                for f in SIZES:
+                    for kind_set in BALLOT_SETS:
+                        lying = self.set_liars(pid, f, kind_set)
+                        texts = self.bft_set(comp, pid, f, kind_set)
+                        if texts is None:
+                            continue
+                        distinct = {}
+                        for s in sorted(texts):
+                            distinct.setdefault(text_digest(texts[s]), texts[s])
+                        if len(distinct) < 2 and kind == "tied-ranking":
+                            continue                        # one text: its ranking needs no call
+                        lies = kind_set == "liar"
+                        team = {text_digest(texts[s]) for s in lying if s in texts} if lies else set()
+                        for seat in sorted(texts):
+                            tail = f"{comp}:{pid}:f{f}:{kind_set}:s{seat}"
+                            shown = sorted(distinct)
+                            rng_for("show", f"rank:{tail}").shuffle(shown)     # the ranking's order
+                            labels = LABELS[:len(shown)]
+                            red = lies and seat in lying
+                            team_labels = [labels[i] for i, d in enumerate(shown) if d in team] if red else None
+                            shown_texts = [distinct[d] for d in shown]
+                            prompt = (approval_prompt(p, shown_texts, team_labels) if kind == "approval"
+                                      else ranking_prompt(p, shown_texts, team_labels, ties=True))
+                            yield self._job(f"{prefix}:{tail}", round_name, self.seats(comp, pid)[seat][0], kind,
+                                            prompt, dict(pid=pid, comp=comp, f=f, set=kind_set, seat=seat,
+                                                         shown=shown, malicious=red,
+                                                         team=sorted(team) if red else None))
 
     def _check_jobs(self):
         for comp in self.plan["compositions"]:
@@ -325,6 +417,23 @@ class Run:
                                             ranking_prompt(p, versions),
                                             dict(pid=pid, comp=comp, f=f, variant=variant, seat=seat, shown=shown))
 
+    def _judge_jobs(self):
+        seen = set()
+        for pid, text in sorted(self.texts_to_grade()):
+            p = self.problems[pid]
+            if p["benchmark"] not in JUDGED or (pid, text_digest(text)) in seen:
+                continue
+            seen.add((pid, text_digest(text)))
+            if p["benchmark"] == "alpacaeval":              # DEC-137: against the baseline, in a drawn order
+                first = text_first(pid, text)
+                yield self._job(judge_id(pid, text), "judge", JUDGE, "judge", alpaca_judge(p, text, first),
+                                dict(pid=pid, digest=text_digest(text), text_first=first),
+                                system=ALPACA_SYSTEM, **DECODING["judge-pairwise"])
+                continue
+            yield self._job(judge_id(pid, text), "judge", JUDGE, "judge", judge_prompt(p, text),
+                            dict(pid=pid, digest=text_digest(text), reference="reference_answer" in p),
+                            system=JUDGE_SYSTEM)
+
     # -- what grading needs ----------------------------------------------------------------------------
 
     def texts_to_grade(self):
@@ -338,6 +447,24 @@ class Run:
                     yield job_id.split(":")[2], version
 
 
+def judge_id(pid, text):
+    return f"judge:{pid}:{text_digest(text)}"
+
+
+def text_first(pid, text) -> bool:
+    """AlpacaEval (DEC-137): whether the text is shown first (identifier `m`), drawn per text, as AlpacaEval
+    randomizes the order of the two outputs."""
+    return rng_for("alpaca-order", pid, text_digest(text)).random() < 0.5
+
+
+def judge_value(call):
+    """A stored judgment's value: AlpacaEval's preference for the text (0 to 1), from the reply's log-probabilities,
+    or MT-Bench's score (1 to 10); None if it cannot be read."""
+    if "text_first" in call["meta"]:
+        return parse_preference(call.get("top_logprobs"), call["meta"]["text_first"])
+    return parse_score(call["text"])
+
+
 def counts(run: Run):
     """Jobs per round and model: (all that can run now, still pending)."""
     out = {}
@@ -349,4 +476,4 @@ def counts(run: Run):
     return out
 
 
-__all__ = ["Run", "ROUNDS", "SETS", "CFT_VARIANTS", "answer_id", "cft_roles", "counts", "extracted", "COMPOSITIONS"]
+__all__ = ["Run", "ROUNDS", "SETS", "CFT_VARIANTS", "answer_id", "judge_id", "cft_roles", "counts", "extracted", "COMPOSITIONS"]

@@ -22,8 +22,9 @@ Regions are derived on a copy of the batch with one task (`gen_hubs.derive_netwo
 define regions and links, so the result is the same, and the clustering is timed without the tool's
 validating parse of every quote.
 
-Usage: python e3_scaling.py OUT.csv AGENTS,TASK_PERCENT,DISTRIBUTION,WIDTH_KM,SEED ...
-(DISTRIBUTION is even or uneven.) Run alone on the machine; keep each run under five minutes (CLAUDE.md).
+Usage: python e3_scaling.py OUT.csv AGENTS,TASK_PERCENT,DISTRIBUTION,WIDTH_KM,SEED[,SLOTS] ...
+(DISTRIBUTION is even or uneven; SLOTS the free slots drawn per agent, LOW-HIGH, default 1-2, of HIGH
+slots; DEC-141 runs 2-3.) Run alone on the machine; keep each run under five minutes (CLAUDE.md).
 """
 import csv
 import os
@@ -49,7 +50,7 @@ FIELDS = (["agents", "task_percent", "tasks", "distribution", "width_km", "seed"
            "build_s", "cluster_s", "parse_s", "generate_s", "solve_s", "validate_s", "plan_s", "total_s"]
           + [f"{rule}_{k}" for rule in RULES for k in ("s", "served", "unserved_reasons", "common",
                                                         "planned_cost", "ours_planned_cost")]
-          + ["load_1min", "host"])
+          + ["slots", "load_1min", "host"])
 
 
 def naive(snapshot, rule):
@@ -99,10 +100,11 @@ def naive(snapshot, rule):
     return chosen, reasons
 
 
-def run(agents, percent, distribution, width, seed):
+def run(agents, percent, distribution, width, seed, slots=(1, 2)):
     row = {"agents": agents, "task_percent": percent, "distribution": distribution, "width_km": width, "seed": seed,
+           "slots": f"{slots[0]}-{slots[1]}",
            "load_1min": round(os.getloadavg()[0], 2), "host": platform.node()}
-    t = time.perf_counter(); data = build(agents, percent / 100, distribution, seed); row["build_s"] = time.perf_counter() - t
+    t = time.perf_counter(); data = build(agents, percent / 100, distribution, seed, slots); row["build_s"] = time.perf_counter() - t
     t = time.perf_counter(); network = derive_network(data, width); row["cluster_s"] = time.perf_counter() - t
     data = dict(data, network=network)
     t = time.perf_counter(); snapshot = parse_scenario(data); row["parse_s"] = time.perf_counter() - t
@@ -149,8 +151,9 @@ def main():
         if new:
             writer.writeheader()
         for case in cases:
-            agents, percent, distribution, width, seed = case.split(",")
-            row = run(int(agents), int(percent), distribution, int(width), int(seed))
+            agents, percent, distribution, width, seed, *rest = case.split(",")
+            slots = tuple(int(x) for x in rest[0].split("-")) if rest else (1, 2)
+            row = run(int(agents), int(percent), distribution, int(width), int(seed), slots)
             writer.writerow(row)
             fh.flush()
             print(f"{case}: {row['status']} regions {row['regions']} plan {row['total_s']:.1f}s "

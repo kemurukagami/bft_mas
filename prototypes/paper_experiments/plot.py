@@ -1,6 +1,8 @@
 """Figures for E2 and E3 (DECISIONS DEC-88, DEC-94, DEC-95) from the CSV files the experiment scripts write.
 
 Usage: python plot.py RESULTS_DIR FIGURES_DIR [e2] [e3] [x23] [x24]
+(DEC-140: RESULTS_DIR results/avg_shares holds X28's and X29's rows with the 40% and 60% batches, drawn as more task
+shares; the E3 share lines use one hue, light to dark.)
 Writes fig_e2_plans (E2, X26), fig_e3_scaling and fig_e3_baselines (E3, X25), and the first versions'
 fig_e2_cost (X23) and fig_e3_time (X24), each as .pdf for the paper and .png to look at.
 Colors are the first slots of the dataviz reference palette, in fixed order: blue, orange, aqua,
@@ -115,7 +117,8 @@ def figure_e2(results, out):
         by_group(d, [st.mean(100 * r["served"] / r["tasks"] for r in pts if (r["agents"], r["tasks"]) == c) for c in cells],
                  color=E2_COLOR[m], linewidth=1.1, zorder=3, linestyle=E2_DASH.get(m, "-"))
     d.text(len(cells) - 0.5, 100.6, "planner and greedy plan: all, always", color=INK2, fontsize=5.6, ha="right", va="bottom")
-    d.set_ylim(84, 102.5)
+    served = [100 * r["served"] / r["tasks"] for r in rows if r["message_factor"] == factors[0]]
+    d.set_ylim(min(84, 5 * int(min(served) / 5) - 1), 102.5)
     d.set_ylabel("tasks served (%)")
     d.set_title(f"(d) Tasks served, messages × {factors[0]}", loc="left", pad=4)
     cell_axis(d)
@@ -290,7 +293,9 @@ def figure_x24(results, out):
 
 # -- E3 (X25) ------------------------------------------------------------------------------------
 
-SHARE_COLOR = {10: BLUE, 20: ORANGE, 30: AQUA}
+# Task shares are ordered, so one hue light to dark (the palette's ordinal blue ramp, steps 250-700, validated
+# with --ordinal), not categorical hues; 40% was added by DEC-140.
+SHARE_COLOR = {10: "#86b6ef", 20: "#5594e6", 30: "#2f78d6", 40: "#1c5cab", 50: "#123f7a", 60: "#0a2550"}
 DIST_STYLE = {"even": "-", "uneven": "--"}
 RULE_COLOR = {"bounded": BLUE, "cheapest-anywhere": ORANGE, "cheapest-in-region": AQUA}
 YEAR = 365.25 * 86400
@@ -323,14 +328,17 @@ def figure_e3(results, out):
     # The size whose batches vary the width: the largest one in X25, 1,000 agents in the extended grid (DEC-100).
     wide = max(a for a in sizes if len({r["width_km"] for r in rows if r["agents"] == a}) == len(widths))
     ticks = [x for x in sizes if x in (100, 200, 500, 1000, 2000)]
+    shares = sorted({r["task_percent"] for r in rows})
     fig, (a, b, c) = plt.subplots(1, 3, figsize=(7.0, 2.3), gridspec_kw={"wspace": 0.38, "width_ratios": [1, 1, 1]})
 
     # (a) time against the agent pool, at one region per city (150 km)
-    for share, color in SHARE_COLOR.items():
+    for share in shares:
+        color = SHARE_COLOR[share]
         for dist, style in DIST_STYLE.items():
             pts = [r for r in rows if r["task_percent"] == share and r["distribution"] == dist and r["width_km"] == 150]
-            med = [st.median(r["total_s"] for r in pts if r["agents"] == s) for s in sizes]
-            a.plot(sizes, med, color=color, linestyle=style, linewidth=1.3, zorder=3)
+            have = [s for s in sizes if any(r["agents"] == s for r in pts)]
+            med = [st.median(r["total_s"] for r in pts if r["agents"] == s) for s in have]
+            a.plot(have, med, color=color, linestyle=style, linewidth=1.3, zorder=3)
             a.scatter([r["agents"] * (0.95 if dist == "even" else 1.05) for r in pts], [r["total_s"] for r in pts],
                       s=6, color=color, alpha=0.5, linewidth=0, zorder=2)
     a.set_xscale("log")
@@ -340,14 +348,14 @@ def figure_e3(results, out):
     a.set_xlabel("agents")
     a.set_ylabel("planning time (s)")
     a.set_title("(a) Pool size, 150 km", loc="left", pad=4)
-    handles = [Line2D([], [], color=SHARE_COLOR[k], label=f"tasks {k}% of agents") for k in SHARE_COLOR]
+    handles = [Line2D([], [], color=SHARE_COLOR[k], label=f"tasks {k}% of agents") for k in shares]
     handles += [Line2D([], [], color=INK2, linestyle=DIST_STYLE[d], label=f"{d} cities") for d in DIST_STYLE]
     a.legend(handles=handles, loc="upper left", fontsize=5.8, handlelength=1.8)
 
     # (b) time against the clustering width at 1,000 agents; each width's region count under it
     big = [r for r in rows if r["agents"] == wide]
-    jitter = {(10, "even"): -0.27, (10, "uneven"): -0.18, (20, "even"): -0.05, (20, "uneven"): 0.04,
-              (30, "even"): 0.17, (30, "uneven"): 0.26}
+    step = 0.6 / (2 * len(shares))                       # each share and kind of city its own offset within a width
+    jitter = {(k, d): -0.3 + step * (2 * i + j + 0.5) for i, k in enumerate(shares) for j, d in enumerate(("even", "uneven"))}
     for r in big:
         x = widths.index(r["width_km"]) + jitter[r["task_percent"], r["distribution"]]
         color = SHARE_COLOR[r["task_percent"]]
@@ -436,55 +444,73 @@ def figure_e3_baselines(results, out, rows):
         Line2D([], [], color=BLUE, marker="o", linestyle="none", markersize=3.5, label="planner (bounded search)")],
         loc="upper left", fontsize=5.4, handletextpad=0.3, borderaxespad=0.2)
 
-    # (b) cost against the true optimum on the small batches where the method served every task
+    # (b) cost against the true optimum on the small batches where the method served every task; a second task share
+    # (DEC-140) is drawn hollow, the planner's mean dashed
     TOP = 1.8
     sizes = sorted({int(r["agents"]) for r in done})
+    brute_shares = sorted({int(r["task_percent"]) for r in done})
     offsets = {"bounded": -0.45, "cheapest-anywhere": 0.0, "cheapest-in-region": 0.45}
     names = {"bounded": "planner", "cheapest-anywhere": "cheapest anywhere", "cheapest-in-region": "cheapest in a region"}
     handles = []
     for method, color in RULE_COLOR.items():
-        pts = []
-        for r in done:
+        count = 0
+        for k, share in enumerate(brute_shares):
+            pts = []
+            for r in done:
+                if int(r["task_percent"]) != share:
+                    continue
+                if method == "bounded":
+                    pts.append((int(r["agents"]), int(r["bounded_planned_cost"]) / int(r["exact_planned_cost"])))
+                elif int(r[f"{method}_served"]) == int(r["tasks"]):
+                    pts.append((int(r["agents"]), int(r[f"{method}_planned_cost"]) / int(r["exact_planned_cost"])))
+            count += len(pts)
+            hollow = k > 0
+            shown = [(x, y) for x, y in pts if y <= TOP]
+            clipped = [(x, y) for x, y in pts if y > TOP]
+            b.scatter([x + offsets[method] for x, _ in shown], [y for _, y in shown], s=9, linewidth=0.7 if hollow else 0,
+                      facecolor="white" if hollow else color, edgecolor=color, alpha=0.85, zorder=3)
+            for x, y in clipped:                                        # above the axis: an arrow and the value
+                b.scatter(x + offsets[method], TOP - 0.02, s=14, marker="^", linewidth=0.7 if hollow else 0,
+                          facecolor="white" if hollow else color, edgecolor=color, zorder=3)
+                b.text(x + offsets[method] - 0.4, TOP - 0.02, f"{y:.2f}", color=INK2, fontsize=5.4, va="center", ha="right")
             if method == "bounded":
-                pts.append((int(r["agents"]), int(r["bounded_planned_cost"]) / int(r["exact_planned_cost"])))
-            elif int(r[f"{method}_served"]) == int(r["tasks"]):
-                pts.append((int(r["agents"]), int(r[f"{method}_planned_cost"]) / int(r["exact_planned_cost"])))
-        shown = [(x, y) for x, y in pts if y <= TOP]
-        clipped = [(x, y) for x, y in pts if y > TOP]
-        b.scatter([x + offsets[method] for x, _ in shown], [y for _, y in shown], s=9, color=color, linewidth=0,
-                  alpha=0.85, zorder=3)
-        for x, y in clipped:                                            # above the axis: an arrow and the value
-            b.scatter(x + offsets[method], TOP - 0.02, s=14, marker="^", color=color, linewidth=0, zorder=3)
-            b.text(x + offsets[method] - 0.4, TOP - 0.02, f"{y:.2f}", color=INK2, fontsize=5.4, va="center", ha="right")
-        if method == "bounded":
-            b.plot([s + offsets[method] for s in sizes], [st.mean(y for x, y in pts if x == s) for s in sizes],
-                   color=color, linewidth=1.1, zorder=2)
+                have = [s for s in sizes if any(x == s for x, _ in pts)]
+                b.plot([s + offsets[method] for s in have], [st.mean(y for x, y in pts if x == s) for s in have],
+                       color=color, linewidth=1.1, zorder=2, linestyle=(0, (3, 1.5)) if hollow else "-")
         handles.append(Line2D([], [], color=color, marker="o", linestyle="none", markersize=3.5,
-                              label=f"{names[method]} ({len(pts)})"))
+                              label=f"{names[method]} ({count})"))
+    if len(brute_shares) > 1:
+        handles += [Line2D([], [], color=INK2, marker="o", linestyle="none", markersize=3.5,
+                           markerfacecolor="white" if k else INK2, label=f"tasks {share}%")
+                    for k, share in enumerate(brute_shares)]
     b.axhline(1, color=INK2, linewidth=0.8, zorder=1)
     b.set_xticks(sizes[::2])
     b.set_ylim(0.97, TOP)
-    b.set_xlabel("agents (tasks = 20%)")
+    b.set_xlabel("agents" if len(brute_shares) > 1 else f"agents (tasks = {brute_shares[0]}%)")
     b.set_ylabel("plan cost ÷ optimum")
     b.set_title("(b) Against the optimum", loc="left", pad=4)
     b.legend(handles=handles, loc="upper right", fontsize=5.6, title=f"batches served in full, of {len(done)}",
              title_fontsize=5.6, handletextpad=0.3)
 
-    # (c) naive rules at scale: share of tasks they serve
-    sizes = sorted({r["agents"] for r in rows})
-    for rule, offset in (("cheapest-anywhere", 0.95), ("cheapest-in-region", 1.05)):
-        ys = [100 * int(r[f"{rule}_served"]) / r["tasks"] for r in rows]
-        c.scatter([r["agents"] * offset for r in rows], ys, s=6, color=RULE_COLOR[rule], alpha=0.3, linewidth=0, zorder=2)
-        c.plot(sizes, [st.mean(100 * int(r[f"{rule}_served"]) / r["tasks"] for r in rows if r["agents"] == s) for s in sizes],
+    # (c) naive rules at scale: share of tasks they serve, by task share (every batch at 150 km, 100-2,000 agents)
+    w150 = [r for r in rows if r["width_km"] == 150]
+    shares = sorted({r["task_percent"] for r in w150})
+    for rule, offset in (("cheapest-anywhere", -0.6), ("cheapest-in-region", 0.6)):
+        c.scatter([r["task_percent"] + offset for r in w150], [100 * int(r[f"{rule}_served"]) / r["tasks"] for r in w150],
+                  s=6, color=RULE_COLOR[rule], alpha=0.25, linewidth=0, zorder=2)
+        c.plot(shares, [st.mean(100 * int(r[f"{rule}_served"]) / r["tasks"] for r in w150 if r["task_percent"] == k)
+                        for k in shares],
                color=RULE_COLOR[rule], linewidth=1.3, marker="o", markersize=3, zorder=3, label=names[rule])
-    c.plot(sizes, [100 * st.mean(r["status"] == "PLANNED" for r in rows if r["agents"] == s) for s in sizes],
+    c.plot(shares, [100 * st.mean(r["status"] == "PLANNED" for r in w150 if r["task_percent"] == k) for k in shares],
            color=BLUE, linewidth=1.3, marker="o", markersize=3, zorder=3, label="planner")
-    c.set_xscale("log")
-    log_ticks(c, "x", [x for x in sizes if x in (100, 200, 500, 1000, 2000)])
-    c.set_ylim(48, 102)
-    c.set_xlabel("agents")
+    c.set_xticks(shares)
+    c.set_xticklabels([f"{k}%" for k in shares])
+    c.set_ylim(5 * int(min(100 * int(r[f"{rule}_served"]) / r["tasks"] for r in w150 for rule in names
+                           if rule != "bounded") / 5) - 2, 101.5)
+    c.set_xlim(shares[0] - 4, shares[-1] + 4)
+    c.set_xlabel("tasks, % of agents")
     c.set_ylabel("tasks served (%)")
-    c.set_title("(c) Tasks served at scale", loc="left", pad=4)
+    c.set_title("(c) Tasks served, 100–2,000 agents", loc="left", pad=4)
     c.legend(loc="lower right", fontsize=5.6)
     save(fig, out, "fig_e3_baselines")
 

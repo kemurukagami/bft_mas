@@ -1,6 +1,6 @@
 """The networked runtime end to end (DECISIONS DEC-93): agent nodes and the orchestrator on local ports
 in one process, exchanging Ed25519-signed messages over TCP. The protocol code is the simulator's
-(`rank_pbft.Member`); these tests check that it runs the same over a real network, that faults are
+(`bft.Member`); these tests check that it runs the same over a real network, that faults are
 handled, and what a node refuses."""
 
 import asyncio
@@ -20,7 +20,7 @@ from bft_mas.network.records import ORCHESTRATOR
 from bft_mas.workloads import canonical_bytes, digest
 
 from online import AGENTS, FAST, Cluster, batch, deployment_document, new_keys, run_cluster
-from test_rank_pbft import byz
+from test_bft_protocol import byz
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = {**os.environ, "PYTHONPATH": str(ROOT / "src")}     # the commands run this tree's package

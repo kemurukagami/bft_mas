@@ -55,9 +55,19 @@ def triple(xs):
     return ", ".join("–" if x is None else f"{x:.0f}" for x in xs) + "%"
 
 
+_LOADED = {}                                        # run_dir: (Run, pending jobs per round), loaded once per process
+
+
+def _loaded(run_dir):
+    if run_dir not in _LOADED:
+        run = Run(run_dir)
+        _LOADED[run_dir] = run, {r: [j for j in run.pending(r) if counts_toward_done(j)] for r in ROUNDS}
+    return _LOADED[run_dir]
+
+
 def measure(run_dir, benchmark=None):
     """The measures of one run, over one benchmark (None: all of the run's)."""
-    run = Run(run_dir)
+    run, pend = _loaded(run_dir)
     order = list(NAMES)
     comps = sorted(run.plan["compositions"],
                    key=lambda c: order.index(model_of(c)) if c != "mixed" and model_of(c) in order else len(order))
@@ -65,7 +75,6 @@ def measure(run_dir, benchmark=None):
     bft = [r for r in csv.DictReader(open(os.path.join(run_dir, "bft.csv"))) if inb(r)]
     cft = [r for r in csv.DictReader(open(os.path.join(run_dir, "cft.csv"))) if inb(r)]
     base = [r for r in csv.DictReader(open(os.path.join(run_dir, "base.csv"))) if inb(r)]
-    pend = {r: [j for j in run.pending(r) if counts_toward_done(j)] for r in ROUNDS}
     done = [c for c in comps
             if not any(j["model"] in COMPOSITIONS[c]["models"] for j in pend["answers"])
             and not any(f":{c}:" in j["id"] for r in ROUNDS[1:] for j in pend[r])]

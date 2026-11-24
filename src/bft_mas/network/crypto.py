@@ -6,7 +6,7 @@ prefix so that a signature of one kind is never valid as the other:
 
 - envelopes: every message on the wire (`transport.py`), so the receiver knows who sent it;
 - protocol records: outputs, rankings, headers, prepares, commits, view changes and replies of the
-  BFT protocol (`simulation/rank_pbft.py`), which members forward inside bundles and proofs, so a
+  BFT protocol (`protocols/bft.py`), which members forward inside bundles and proofs, so a
   third member must be able to check them. Keyed hashes cannot do that between parties that do not
   trust each other; public-key signatures can.
 

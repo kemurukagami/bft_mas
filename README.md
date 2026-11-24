@@ -605,7 +605,7 @@ valid vote.
 | `planning_delay_ms` | 0 | Virtual time from `planning_time` to the decision time, when the plan is rechecked and dispatched |
 | `stop_grace_ms` | 0 | Workers are stopped, and their slot holds released, at the deadline plus this |
 | `agreement_backend` | `central-sim-v1` | `central-sim-v1`; `rank-pbft-sim-v1` to run the BFT protocol for BFT committees; or `protocols-sim-v1` to run it for BFT committees and the CFT protocol for CFT committees |
-| `rank_pbft` | none | Required with `rank-pbft-sim-v1` and `protocols-sim-v1`, and only then: `{ranking_ms, output_wait_ms, ranking_wait_ms, view_timeout_ms}`, see "The BFT protocol backend" |
+| `rank_pbft` | none | Required with `rank-pbft-sim-v1` and `protocols-sim-v1`, and only then: `{ranking_ms, output_wait_ms, ranking_wait_ms, view_timeout_ms}` and the optional `broadcast` record, see "The BFT protocol backend" |
 | `propose_amend_rate` | none | Required with `protocols-sim-v1`, and only then: `{check_ms, ranking_ms, leader_wait_ms, ballot_wait_ms, ranking_wait_ms, store_wait_ms}`, see "The CFT protocol backend" |
 | `execution_ms` | `[]` | `{task_id, agent_id, duration_ms}`: replaces the quoted `execution_ms` |
 | `link_latency_ms` | `[]` | `{between: [region, region], latency_ms}`: replaces a link's latency from the planning network |
@@ -750,11 +750,25 @@ bundle or an output it lacks.
 | `output_wait_ms` | After its run starts, how long a member waits for all `n` outputs before ranking with `n − f` |
 | `ranking_wait_ms` | After its own ranking, how long the primary waits for all `n` rankings before proposing with `2f + 1` |
 | `view_timeout_ms` | View `v`'s timer is this times `2^v`; at least 1 |
+| `broadcast` | Optional: `{ranking_deadline_ms, ranking_margin_ms}`. When present, BFT committees run the protocol with rankings to every member (below) |
 
 Protocol message types are `output`, `ranking`, `pre_prepare`, `prepare`, `commit`,
 `view_change`, `new_view` between members, and `reply` from a member to the client
 (endpoint `client:<task_id>`). For a normal decision a committee sends `3n² − 1`
 messages, counting the requests: 47 at `n = 4`.
+
+**Rankings to every member** (`rank_pbft.broadcast`; DESIGN.md §9.7). Every member sends
+its ranking to every member, and forwards each ranking it receives from its ranker to the
+primary. Every member's ranking deadline is `ranking_deadline_ms` (at least 1) after its
+run starts; the primary proposes when it holds all `n` rankings, else at the deadline with
+`2f + 1` or more, and `ranking_wait_ms` is not used. A member accepts a bundle of all `n`
+rankings at once, and one of fewer only at its deadline and only if it holds a ranking from
+every member whose ranking the member held `ranking_margin_ms` (below the deadline, at
+least 0) before the deadline; otherwise it asks for a new primary. The same check applies
+to a new primary's bundle unless that bundle was prepared in an earlier view. A normal
+decision sends `n(n − 1)` rankings plus `(n − 1)(n − 2)` forwards instead of `n − 1`
+(18 against 3 at `n = 4`), and decides at the same time. The planner does not price the
+extra messages. Inputs without `broadcast` keep their identities.
 
 ### The CFT protocol backend
 
@@ -1052,7 +1066,7 @@ from the deployment's.
 | --- | --- | --- |
 | `agreement_backend` | `central-net-v1` | `central-net-v1`; `rank-pbft-net-v1` to run the BFT protocol for BFT committees; or `protocols-net-v1` to run it for BFT committees and the CFT protocol for CFT committees |
 | `stop_grace_ms` | 0 | Members are stopped, and their slot holds released, at the deadline plus this |
-| `rank_pbft` | none | Required with `rank-pbft-net-v1` and `protocols-net-v1`, and only then: `{output_wait_ms, ranking_wait_ms, view_timeout_ms}`, with the meanings of the simulation's `rank_pbft` (`view_timeout_ms` at least 1) |
+| `rank_pbft` | none | Required with `rank-pbft-net-v1` and `protocols-net-v1`, and only then: `{output_wait_ms, ranking_wait_ms, view_timeout_ms}` and the optional `broadcast` record, with the meanings of the simulation's `rank_pbft` (`view_timeout_ms` at least 1) |
 | `propose_amend_rate` | none | Required with `protocols-net-v1`, and only then: `{leader_wait_ms, ballot_wait_ms, ranking_wait_ms, store_wait_ms}`, with the meanings of the simulation's `propose_amend_rate`, each at least 1 |
 
 Workloads and policies are those of the simulation. There is no `ranking_ms` or
@@ -1119,7 +1133,7 @@ connection).
 
 | Type | From, to | Body |
 | --- | --- | --- |
-| `request` | orchestrator to a member | The task: `task_id`, `task_version`, `attempt_id`, `epoch`, `member`, `input_ref`, `input_digest`, `executor`, `result_policy`, `agreement_backend`, the `payload`, `quoted_execution_ms`, `issued_at_ms` (the orchestrator's clock, Unix ms), and `stop_in_ms`; for a BFT protocol task also `committee`, `primaries` (the planner's leader, then the others by ID), `f`, and `timing` (the three `rank_pbft` limits); for a CFT protocol task `committee`, `leaders` (in the same order), `f`, and `timing` (the four `propose_amend_rate` limits) |
+| `request` | orchestrator to a member | The task: `task_id`, `task_version`, `attempt_id`, `epoch`, `member`, `input_ref`, `input_digest`, `executor`, `result_policy`, `agreement_backend`, the `payload`, `quoted_execution_ms`, `issued_at_ms` (the orchestrator's clock, Unix ms), and `stop_in_ms`; for a BFT protocol task also `committee`, `primaries` (the planner's leader, then the others by ID), `f`, and `timing` (the three `rank_pbft` limits, and with `broadcast` also `ranking_deadline_ms` and `ranking_margin_ms`); for a CFT protocol task `committee`, `leaders` (in the same order), `f`, and `timing` (the four `propose_amend_rate` limits) |
 | `cancel` | orchestrator to a member | `task_id`, `attempt_id`, `member` |
 | `result` | member to orchestrator | As in the simulation: the task's context, `sender`, `output_digest`, `output` |
 | `reply` | member to orchestrator (the client) | The member's signed reply and the output text, as under `rank-pbft-sim-v1` |

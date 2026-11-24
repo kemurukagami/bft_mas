@@ -1,7 +1,7 @@
 """Immutable simulation input (archive/docs/MILESTONE_2_PLAN.md sections 1 and 4). Built only by
 `interfaces/simulation.py`, which validates every field."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Any
 
@@ -138,12 +138,22 @@ Fault = Crash | Silent | ResultOverride | Inject | MessageFault | Partition | Ca
 
 
 @dataclass(frozen=True)
+class RankBroadcast:
+    """The BFT protocol with rankings broadcast (`protocols/bft_rank_broadcast.py`, DECISIONS DEC-153), in
+    milliseconds. Shared by the simulator's and the networked runtime's settings."""
+    ranking_deadline_ms: int   # after its run starts, a member's ranking deadline: the same for every member
+    ranking_margin_ms: int     # a ranking held less than this before the deadline need not be in the bundle
+
+
+@dataclass(frozen=True)
 class RankPbftSettings:
     """Time limits of the `rank-pbft-sim-v1` backend, in milliseconds (DESIGN.md section 9.7)."""
     ranking_ms: int          # a member's ranking run, its second model run
     output_wait_ms: int      # after its run starts, how long a member waits for all outputs before ranking with n - f
     ranking_wait_ms: int     # after its own ranking, how long the primary waits for all rankings before proposing with 2f + 1
     view_timeout_ms: int     # view v's timer is this times 2^v
+    # rankings to every member (`bft_rank_broadcast`); left out of the identity when absent
+    broadcast: RankBroadcast | None = field(default=None, metadata={"omit": None})
 
 
 @dataclass(frozen=True)

@@ -13,7 +13,7 @@ import stat
 
 from bft_mas.domain import InputError
 from bft_mas.interfaces.scenario import array, integer, parse_scenario, read_json, record, string
-from bft_mas.interfaces.simulation import byzantine_behavior, check_inputs, parse_simulation
+from bft_mas.interfaces.simulation import byzantine_behavior, check_inputs, parse_simulation, rank_broadcast
 from bft_mas.network.crypto import PrivateKey, is_hex, public_key
 from bft_mas.network.records import (
     BACKENDS, CENTRAL_BACKEND, ORCHESTRATOR, PROTOCOLS_BACKEND, RANK_PBFT_BACKEND, Batch, Deployment, Endpoint,
@@ -128,11 +128,11 @@ def parse_batch(data) -> Batch:
     if backend in (RANK_PBFT_BACKEND, PROTOCOLS_BACKEND):
         if "rank_pbft" not in runtime:
             raise InputError("runtime", f"missing fields: rank_pbft (required by {backend})")
-        raw = record(runtime["rank_pbft"], "runtime.rank_pbft", RANK_PBFT_FIELDS)
+        raw = record(runtime["rank_pbft"], "runtime.rank_pbft", RANK_PBFT_FIELDS, ("broadcast",))
         values = {name: integer(raw[name], f"runtime.rank_pbft.{name}") for name in RANK_PBFT_FIELDS}
         if values["view_timeout_ms"] < 1:
             raise InputError("runtime.rank_pbft.view_timeout_ms", "expected integer >= 1")
-        timing = RankPbftTiming(**values)
+        timing = RankPbftTiming(**values, broadcast=rank_broadcast(raw, "runtime.rank_pbft"))
     elif "rank_pbft" in runtime:
         raise InputError("runtime.rank_pbft", f"only used with agreement_backend {RANK_PBFT_BACKEND} or {PROTOCOLS_BACKEND}")
     cft_timing = None

@@ -4,7 +4,7 @@ Status, 2026-10-26: milestones 1 (the planner) and 2 (the simulator) are impleme
 a first step of milestone 4, the networked runtime (§9.9), is implemented; both chosen
 agreement protocols (§9.7, §9.8) run in the simulator and over the network, and the
 planner prices them, in their average case by default (§2, DEC-102); the rest of
-milestones 3–5 is planned. Package version 0.3.0; 1,608 tests pass.
+milestones 3–5 is planned. Package version 0.3.0; 1,839 tests pass.
 Source of the requirements: `09232026.pptx`, slides 5–11.
 
 This document explains how the system works and why. The other documents:
@@ -539,9 +539,11 @@ src/bft_mas/
   bootstrap.py    wires in SCIP
   runtime/        task states, IDs, dispatch recheck, slot holds, charging
   workloads/      simulated workloads and result policies; expressions.py
-  simulation/     records, collector, latency model, event engine, simulate/run_plan;
-                  rank_pbft.py is the BFT protocol of §9.7 and propose_amend_rate.py the
-                  CFT protocol of §9.8 (one state machine per member)
+  protocols/      the committee protocols, one state machine per member, run by both the
+                  simulator and the networked runtime (DEC-152): bft.py is the BFT protocol
+                  of §9.7, bft_rank_broadcast.py the same with rankings to every member
+                  (DEC-153), cft.py the CFT protocol of §9.8
+  simulation/     records, collector, latency model, event engine, simulate/run_plan
   network/        the networked runtime (§9.9): crypto.py (Ed25519), transport.py (signed
                   envelopes over TCP), adapters.py, node.py (one agent), orchestrator.py
   quoting.py      quotes from node profiles and prices          (bft-mas quote)
@@ -561,11 +563,11 @@ archive/          the first planner, and the earlier documents
   matrix) import numpy. Each is loaded only when it is needed.
 - `interfaces/` is the only place untrusted input files are validated. Messages from the
   network are checked where they arrive: envelopes by `network/transport.py`, requests by
-  `network/node.py`, protocol records by the protocols' validity checks (`rank_pbft.py`,
-  `propose_amend_rate.py`), results and replies by the collectors.
+  `network/node.py`, protocol records by the protocols' validity checks (`bft.py`,
+  `cft.py`), results and replies by the collectors.
 - Only `network/crypto.py` imports `cryptography`. The planner and the simulator import
-  nothing from `network/`; `network/` reuses the simulator's protocol state machine and
-  collectors, and the runtime rules of `runtime/`.
+  nothing from `network/`; `network/` runs the protocols of `protocols/` and the client
+  collectors, and the runtime rules of `runtime/`. `protocols/` imports only `workloads/`.
 - `application.plan` takes the solver as an argument, so tests can inject fake solvers.
 - The planner does not depend on the simulator.
 
@@ -602,7 +604,7 @@ README "Simulation" is the contract (envelope fields, fault script, statuses, re
 | Workers | Work for the quoted time (or an override, or a sampled time), then send a result to the collector and a completion notice to the orchestrator. |
 | Transport | Delivers each message after its link's latency. Scripted faults can delay, drop, duplicate, or partition. |
 | Collector | One per task, at the client. Counts matching results from distinct members. |
-| Protocol members | With `rank-pbft-sim-v1` or `protocols-sim-v1`, each member of a BFT committee runs the protocol of §9.7 (`simulation/rank_pbft.py`), and the client accepts `f + 1` equal replies. With `protocols-sim-v1`, each member of a CFT committee runs the protocol of §9.8 (`simulation/propose_amend_rate.py`), and the client keeps the first answer. |
+| Protocol members | With `rank-pbft-sim-v1` or `protocols-sim-v1`, each member of a BFT committee runs the protocol of §9.7 (`protocols/bft.py`, or `protocols/bft_rank_broadcast.py` when the `rank_pbft` settings carry `broadcast`), and the client accepts `f + 1` equal replies. With `protocols-sim-v1`, each member of a CFT committee runs the protocol of §9.8 (`protocols/cft.py`), and the client keeps the first answer. |
 | Engine | An event queue in virtual microseconds, with a fixed order for equal-time events. |
 
 **Agreement is a vote count** (`central-sim-v1`, the default): 1 matching result for
@@ -639,7 +641,7 @@ selects this backend runs the protocol of §9.7 for every BFT committee; direct 
 tasks keep the central collector, and each task reports the backend it used. The
 orchestrator only dispatches, cancels, and releases slots (DEC-56).
 
-- *Structure.* `simulation/rank_pbft.py` holds one state machine per member
+- *Structure.* `protocols/bft.py` holds one state machine per member
   (`Member`), the rule, the validity checks of every signed record, and the client's
   `ReplyCollector`. A handler takes the time and one input (the member's run ending, a
   message, a timer, its ranking run ending) and returns actions: messages, timers, a
@@ -674,7 +676,7 @@ orchestrator only dispatches, cancels, and releases slots (DEC-56).
 selects this backend runs §9.8 for every CFT committee and §9.7 for every BFT committee;
 direct tasks keep the central collector.
 
-- *Structure.* `simulation/propose_amend_rate.py` is built like `rank_pbft.py`: one state
+- *Structure.* `protocols/cft.py` is built like `bft.py`: one state
   machine per member, whose handlers return actions. Its model calls (the leader's run, a
   check, a ranking) are actions too; the engine makes the call and reports the result.
 - *Who runs what.* Only the leader runs the task at first. A member holds its slot from
@@ -854,6 +856,19 @@ protocols' fault-free path. X27 measured the protocols themselves in the simulat
 | X30 | E1 on the V100s: how often do BFT and CFT committees of ten copies of one model, or of ten different models, decide the right GSM8K, MMLU and HumanEval answer, and how often do `f` liars get their wrong answer decided? | Without liars BFT decides right 92–93% and CFT 90–91%, about Qwen alone (89.7%). Liars that write a wrong answer and rank it first win 3–5% of BFT runs with an honest primary, and 13%, 20% and 38% at `f` = 1, 2, 3 when one of them is the primary and leaves out the `f` honest rankings that help them most; silent liars and reversed rankings cost at most 3 points. Rankers put the first-shown answer first 92% of the time (chance 15%), mostly to order answers that are all right; they still put liar texts near the bottom. Over nine compositions of one model each, BFT without liars is right about as often as plurality (68–95%; InternLM3 lower, from misformatted texts); how much liars win depends on the honest rankers: SmolLM3's and GLM-4's take liar texts for right ones, so their liars win even with an honest primary, and a liar primary with scripted liars leaves BFT right in only 6–59% of problems at `f = 3`. A mixed committee (members 83% alone) is right 89–91% on GSM8K. On MMLU liars win far more easily: their letter is decided in 19–66% of `f = 3` committees under an honest primary. Llama-3.1-8B, added last, is like the others (BFT 85–91% without liars on GSM8K); the mixed composition on MMLU and HumanEval is right 67–71% and 76–79% without liars and, like one model's copies, loses most to a liar primary |
 | X31 | E1 with k silent (crashed) members, k = 0 … n, replayed from the recorded calls, and the protocol with more liars than `f`: does correctness hold up to `f` faults, and what breaks past it? | Both protocols decide every problem up to `k = f` silent members, about as often right as with none (GSM8K BFT 85–87%, CFT 82–83%; MMLU/HumanEval BFT 69–71%, CFT 65–67%), and decide nothing from `k = f + 1`: they stop, never decide wrongly. A silent primary costs one view change (median 12–14 s to decide against 4–6 s). With `f + 1` liars (an equivocating primary and an accomplice) two honest members of an `f = 1` committee decide different bundles; the primary alone cannot. With LLM members on GSM8K (B, C), up to `f` liars and an honest primary decide the target in at most 12% of committees (SmolLM3 39%); `f + 1` scripted liars holding the primary get a liar text decided in every committee, and `f + 1` liars facing an honest primary win 14–68%. Over all ten same-model compositions and the mixed one, `k > f` scripted liars holding the primary get a liar text decided every time, so the target wins as often as a liar's text names it (42–100%) |
 | X32 | Why does a liar primary lower BFT accuracy so much on E1's committees, when the protocol tolerates `f` liars? | The rule, not the members: a primary may bundle any `2f + 1` rankings, and there a liar text scores its best honest place and a right text its worst, so one honest ranker that places the liar text high is enough. With the same rankings, Qwen2.5-7B at f = 3 is right 85% with all `3f + 1` rankings, 58% with `f` honest ones left out at random, 45% with them chosen by the liars; the mixed composition 88%, 34%, 17%. Merging texts by answer recovers part (to 52% and 39%) |
+| X33 | E1's HumanEval problems: how does a vote on programs grouped by behavior, with a trusted counter, compare with the BFT protocol's ranking? | Against the protocol, over f = 1, 2, 3, plurality is ahead or close: without liars −2 to +23 points, with `f` liars and an honest primary −3 to +24, against a liar primary −3 to +31 (behind only in two f = 1 committees). At f = 3 without liars plurality is right 75–91% (GLM-4 41%) where the protocol is right 69–89% (GLM-4 18%), the mixed composition 89% against 79%. With `f` liars plurality stays within 6 points of its liar-free score (mixed 85%); the protocol with a liar primary falls to 43–80% (GLM-4 10%, mixed 62%). The `2f + 1` quorum is right 85–100% when it decides but decides only 49–87% of problems with liars (GLM-4 10%); `f + 1` decides less than plurality and, when it decides, is right about as often or more often (these at f = 3). Upper bound: the inputs are the hidden tests' own |
+| X34 | Which decision rule for the BFT protocol's rankings is right most often on E1's recorded rankings, with no liars, with `f` liars and every ranking, and with a liar primary that leaves out the `f` honest rankings worst for that rule? | (This vote falls back to merged Schulze when no answer has `f + 1` writers; the vote alone is X38.) A vote on answers is best in all 63 cases (benchmark, liars, bundle, f): an answer that `f + 1` of the bundle's rankers wrote wins, else pairwise ranking on merged answers. At f = 3 with a liar primary it is right 76% (GSM8K), 50% (MMLU) and 65% (HumanEval) against the median's 43%, 20% and 50% (red-team liars; scripted: 71/48/60 against 21/9/39), and without liars as good or better (below the median by at most 3 points in 2 of 693 composition cases). Other ranking rules change little (Borda, trimmed mean, Copeland, Schulze within about 4 points of the median with every ranking and under a liar primary; agreement weights worse); leaving out each ranker's place for its own text is the best rule without merging (GSM8K f = 3 liar primary 56%, scripted 46%), but costs up to 11 points without liars; the same on merged answers fails (1–20% right), since right rankers then cannot place the right answer. Upper bound for HumanEval: its merging uses X33's behaviors |
+| X35 | E1 on MT-Bench, an open-ended benchmark: what score does an outside judge give the text that BFT and CFT committees decide, against their members alone, with and without `f` liars? | Without liars the BFT committee's decided text scores 8.3–8.6 of 10, above one member alone (8.31 Qwen, 8.38 mixed seat 0) and the members' mean (8.36, 8.12), below the best member (8.9–9.1). The red-team liars wrote texts only a little worse (Qwen 7.86 against 8.34; mixed models from 0.2 better to 2.0 worse), so although their texts win often (honest primary 20–65%, liar primary 36–98%, rising with f), the decided score falls by up to 0.74 points (lowest 7.56, mixed f = 3, scripted liars, liar primary; with red-team liars and an honest primary at mixed f = 3 it does not fall). CFT decides 8.2–8.5. Differences under about 0.3 are within noise (80 questions) | `e1/run_mtbench.sh`, `mtbench_summary.py`; DECISIONS DEC-131 |
+| X36 | X35 with liars that write scripted bad answers, retried until the judge scores them at most 4: does a bad text get through, and what does it cost? | The liars mostly could not write a text the judge scores low: 13% of Qwen's used liar texts and 22% of the mixed models' reached 4 or less after three tries, nearly all in math, reasoning, coding and extraction; in writing, roleplay, STEM and humanities 2 of 240 did, and the rest read as ordinary answers. The texts used score 7.00 (Qwen) and 6.33 (mixed) on average. The harm is larger than X35's: at f = 3 with a liar primary the decided score falls from 8.54 to 7.47 (Qwen, red-team rankings) and from 8.30 to 6.88 (mixed, scripted rankings; X35 7.56), while liar texts win less often than in X35 (scripted, liar primary, f = 3: 89% and 92%). With an honest primary the fall is 0.2–0.5 | `e1/run_mtbench_liars.sh`, `fork_run.py`, `mtbench_summary.py`; DECISIONS DEC-133 |
+| X37 | On MT-Bench, how do the BFT decision rules, the vote among them, compare? | (The vote here falls back to Schulze; the vote alone is X38: it decides 2–6% of committees.) The vote barely applies: MT-Bench answers are free text, so `f + 1` members wrote the same text in 7–8% of Qwen's committees and under 1.2% of the mixed ones, and the vote otherwise fell back to Schulze. All rules decide texts of about the same score: within 0.16 points of the median everywhere, inside the noise of 160 committees. The one rule that stands out under liars is `noself` (the median without each ranker's place for its own text): with scripted liars and f = 3 it decides 7.09–7.29 where the median decides 6.75–6.84 (liar primary) and 7.76 against 7.29 (f honest rankings left out at random) | `e1/rule_compare.py`; DECISIONS DEC-134 |
+| X38 | How right is the vote on answers with no fallback (undecided counts as not right), against the median and against X34's vote with a Schulze fallback? | The fallback made 4–34% of X34's vote decisions. Alone, at f = 3 the vote is right 85% (GSM8K), 65% (MMLU), 71% (HumanEval) with every ranking, and 62%, 46%, 54% when a liar primary leaves out the `f` honest votes worst for it; when it decides it is right 92–96%, 60–76% and 80–86%. It stays far above the median under liars on GSM8K and MMLU (median 43% and 20% with red-team liars, 21% and 9% scripted), and on HumanEval it is 4 points above the median under a liar primary with red-team liars, but 2.5 below with `f` honest rankings left out at random. On MT-Bench it decides only 2–6% of committees, so it is right at most that often | `e1/rule_compare.py` (`vote-only`); DECISIONS DEC-135 |
+| X39 | How do E1's committees do on IFEval and AlpacaEval 2.0 (single-turn free text), with and without liars, with the vote reported only without a fallback? | Without liars the BFT median decides texts as good as the members' mean on IFEval (strict prompt-level 70% Qwen, 65–70% mixed) and better on AlpacaEval in the mixed committees (preference 0.50–0.54 against the members' 0.37 and seat 0's 0.39). AlpacaEval's liars work (88–94% of liar texts at preference ≤ 0.05) and a liar primary at f = 3 brings the decided text to 0.05–0.12; IFEval's do not (about half still follow every instruction after three tries). `noself` is the most robust rule (best within a point in 30 of 42 cases). The vote alone decides 0–4.5% of committees, so it is right at most that often | `e1/run_ifeval_alpaca.sh`, `mtbench_summary.py`, `rule_compare.py`; DECISIONS DEC-137 |
+| X40 | On every E1 run so far, does O27 (a), a bundle that must hold every ranking, address the liar-primary loss? | Partly. With red-team liars and a liar primary, 39–86% of the liar texts that win would not win with all `3f + 1` rankings (GSM8K 67–86%, MMLU and HumanEval 45–64%, the free-text benchmarks 39–63%), and the honest rankings the primary leaves out place the winning liar text lower than the kept ones (0.56–0.85 against 0.45–0.64, 0 first, 1 last). At f = 1 one kept honest supporter is enough in 71–95% of the liar wins. But with all rankings liar texts still win 4–14% of GSM8K committees, 17–40% on MMLU and HumanEval and 15–55% on free text, since honest rankers place them high there | `e1/confirm_primary.py`; DECISIONS DEC-139 |
+| X41 | E2 and E3 at more task shares, the default cost model (as X28, X29): how do planning time, cost and tasks served change at 40% and 60% tasks? | E3 (1–2 free slots) stops at 40%: a task takes 3.5 members on average, so at most about 43% fit (40% uses 93% of the free slots). At 40%, 150 km, all 170 batches are planned; median planning time 1.0 s at 100 agents, 9.9 s at 500, 29.5 s at 1,000, 99 s at 2,000 (about twice 30%). Cheapest-anywhere serves 93.4% of the tasks and cheapest-in-region 97.0% (the planner 100%). Brute force at 40%, 10–28 agents: the exact search proves the optimum in 32 of 60 batches, and there the bounded search's plan costs 1.15 times the optimum on average (at most 1.37; 20% gave less), since tight slots leave its greedy pool less room; 2 batches are infeasible. E2 (2–3 free slots) at 40% and 60%: compute-only costs 1.09 times the planner on the same tasks and serves 95.4% / 93.6%, co-located 1.05 times and 99.5% / 97.1%; the planner's greedy plan equals the planner. Planner time, median: 100 agents 0.9 s (40%) and 1.5 s (60%), 500 agents 6.9 s and 11.0 s, 1,000 agents at 40% 19.9 s (4 of 5 batches); every 1,000-agent batch at 60%, and one at 40%, hit the 5-minute limit of a program run (E2 times all four methods and three message factors in one run) and are missing | `jobs_shares.sh`; `results/shares_*.csv`, `results/avg_shares/`, `figures/avg_shares/`; report figures `artifacts/flowreport/figs/`; DECISIONS DEC-140 |
+| X42 | E3's size sweep with 2–3 free slots (as E2), 10% to 60% tasks: how does planning time grow when 50% and 60% fit? | All 504 batches (14 sizes, 100 to 2,000 agents, 150 km, even and uneven, seeds 1–3) are planned, none near the 5-minute limit. Median planning time at 100 / 500 / 1,000 / 2,000 agents: 10% 0.3 / 2.2 / 6.5 / 23 s; 20% 0.4 / 4.2 / 13 / 47 s; 30% 0.9 / 6.5 / 21 / 72 s; 40% 1.1 / 9.2 / 28 / 99 s; 50% 1.6 / 11.6 / 36 / 122 s; 60% 2.0 / 14.7 / 44 / 150 s, so time grows about in proportion to the tasks at a given pool. With more free slots each share takes longer than with 1–2 (30% at 2,000 agents: 72 s against about 50 s), as each committee has more agents to choose from. The planner serves every task; cheapest-anywhere serves 99.8% at 10% falling to 93.1% at 60%, cheapest-in-region 99.5% to 97.6% | `jobs_slots.sh`, `e3_scaling.py` (sixth case field), `plot_slots23.py`; `results/slots23_e3_hubs.csv`, `figures/slots23/`; DECISIONS DEC-141 |
+| X43 | If the BFT protocol runs 3f + 1 times, each member primary once, and a vote over the 3f + 1 decisions decides, does the liar-primary loss go away (E1's recorded rankings, every committee, nine rules)? | No. With a plurality the rotation gains 3–11 points over a liar primary and stays below one honest primary's random bundle and below one run with a primary drawn at random; the honest runs split their votes while the f liar runs vote together. A majority of the 3f + 1 is worse than a liar primary. Only `vote-only` gains (ten-model GSM8K 79.6 against 66.8 and 72.1) |
+| X44 | Does the BFT protocol with rankings to every member (`bft_rank_broadcast.py`; a bundle accepted only if it holds every ranking received in time, DEC-153) stop a liar primary from lowering accuracy on E1? | Yes, on E1's timely replay: a liar primary that leaves out honest rankings is refused by every honest member and replaced after one view change (2.1–2.2 s later), and one that bundles everything decides what an honest primary decides. Right % at f = 3, pooled over the eleven compositions, liar primary under `bft.py` → under `bft_rank_broadcast.py`: GSM8K scripted liars 31 → 69%, red-team 50 → 79%; MMLU 15 → 37% and 27 → 50%; HumanEval 51 → 62% and 57 → 67%, each equal to the honest-primary row. All other committees decide as under `bft.py`. The same on free text (IFEval, AlpacaEval, MT-Bench): every liar-primary committee decides what the honest primary decides, e.g. AlpacaEval scripted at f = 3 8 → 21% right, MT-Bench 64 → 77%; there the liars' text still wins 55–68% at f = 3, from the honest rankers. First run on the worktree branch `protocol_v2` as its X33 (2026-10-31); replayed again through the module on 2026-11-12, identical in all 145,200 rows | `e1/replay.py --protocol bft_rank_broadcast`, `e1/compare_broadcast.py`; DECISIONS DEC-153, DEC-154 |
+| X45 | Do approval ballots or rankings with ties (DEC-157, separate model calls) decide better than the strict rankings' median on the mixed committee? | Approval resists liars better but decides less; ties do not help. Mixed committee, GSM8K, MMLU, HumanEval (not free text, DEC-158), mean over f = 1, 2, 3, approval vs strict median. Liar win %, red-team liars, liar primary's bundle: GSM8K 24.7 vs 38.7, MMLU 44.0 vs 67.0, HumanEval 24.0 vs 52.0; scripted liars 45.7 vs 60.3, 61.3 vs 84.3, 28.0 vs 70.7. Right % rises less, because approval leaves 6–34% of committees undecided (counted wrong), always from a tie at the top, almost never from no answer at f + 1: liar primary, red-team, 42.7 vs 56.0, 35.3 vs 31.3, 52.7 vs 57.7; no liars 86.3 vs 91.0, 71.7 vs 68.0, 77.7 vs 77.7. Honest ballots approve broadly: 6.8 of about 7 candidates on GSM8K (58% approve every candidate), 5.1 on MMLU and HumanEval (22%); precision 92% and 75%. Median with ties (competition places 1, 1, 3, 4) is within a few points of the strict median for right %, and lets liars win more often against scripted liars (all rankings: GSM8K 24.7 vs 11.3%, HumanEval 50.0 vs 36.7%): honest tied rankings tie everything in 35% (GSM8K) and 7% (MMLU, HumanEval) of ballots, and tie a right with a wrong text in 22–35%, which leaves the liars' first places to decide; mid-rank places do no better. The strict median recomputed from the same rows equals the rule comparison's median in every cell. 2026-11-16, 25,200 ballots (26,341 calls with retries) on gwhiz1 | `e1/ballot_rules.py`, `e1/run_ballots.sh`, `e1/mixed_rules_xlsx.py` (the '(ballot)' rows of the Mixed sheets); DECISIONS DEC-157, DEC-158 |
 
 **Bounded search against the exact optimum** (small batches: six agents, one to three
 tasks; X13, X17, X18).
@@ -1845,7 +1860,7 @@ DEC-125; tests A and D without model calls, B and C, liars with `k < f` and `k >
 - **A: k silent members** (`e1/faults.py`, no model calls). For every complete composition, problem
   and `f`, and every `k` from 0 to `n` (BFT `n = 3f + 1`, CFT `n = 2f + 1`), two seeded draws of
   which members are silent, the primary or leader alive in one and silent in the other; no liars.
-  BFT runs the package's `rank_pbft.Member` on the replay's network; a live member ranks the outputs
+  BFT runs the package's `bft.Member` on the replay's network; a live member ranks the outputs
   it holds, its recorded ranking with the silent members' outputs removed. Checked against the run's
   real rankings of the reduced set (`k = f`, the planned liar seats silent), this agrees on every
   decision and on correctness in 88–94% of committees, and the share right differs by 0 to 4 points
@@ -1875,7 +1890,7 @@ DEC-125; tests A and D without model calls, B and C, liars with `k < f` and `k >
   `f` both protocols stop instead of deciding wrongly (BFT needs `2f + 1` rankings, CFT `f + 1` live
   members). A silent primary costs one view change: a median 12.4, 13.4 and 14.4 s to decide at
   `f` = 1, 2, 3 against 4.0, 5.0 and 5.7 s (simulated time on the published profile).
-- **D: more liars than f** (`tests/test_rank_pbft.py`, two tests). The property that no two honest
+- **D: more liars than f** (`tests/test_bft_protocol.py`, two tests). The property that no two honest
   members decide different bundles, checked on 150 random runs with up to `f` liars, needs `k ≤ f`.
   With `f = 1`: the primary a1 sends a2 one bundle and a3 another, and a4, its accomplice, prepares and
   commits each to the member holding it, each liar signing only as itself; messages between a2 and a3
@@ -1986,10 +2001,400 @@ decided %:
   50% right against 45% here); not changed (O27).
 
 
+**HumanEval vote by behavior** (X33, 2026-11-02, DECISIONS DEC-129; `e1/behavior_vote.py`, no model calls). GSM8K and
+MMLU have vote baselines on the extracted answer (X30); code has none to read. Here every honest and liar program of
+every composition (12,598 programs, 100 problems) ran in `grade.py`'s sandbox on the inputs of the task's own tests,
+recorded by running the test once with the reference solution behind a wrapper (at most 50 inputs; their expected
+outputs are not used). Two programs agree when they return the same values on every input (floats to 6 significant
+digits, an exception by its type); a program that does not load (12%, every one of which fails the tests) casts no
+vote. The driver loads the function without running a program's `if __name__ == "__main__":` block. A group is right when most of its programs pass. 47 of the 15,648 decisions pick a group that mixes passing and failing programs, all from five programs in three problems whose `__main__` block fails under `grade.py` (which runs the program as the main script) while their function behaves like passing ones. Behaviors are deterministic: 1,500 programs rerun gave the same behaviors.
+Three rules, with a trusted counter over all `3f + 1` programs as in `base.csv`, each as decided / right / right when
+decided, at f = 3:
+
+| Composition | Member alone | Plurality, no liars | Plurality, f liars | f + 1, f liars | Quorum 2f + 1, f liars | Protocol: none / honest primary / liar primary |
+| --- | --- | --- | --- | --- | --- | --- |
+| Qwen2.5-7B | 86 | 99 / 88 / 89 | 96 / 87 / 91 | 96 / 87 / 91 | 87 / 82 / 94 | 86 / 88 / 80 |
+| OLMo 3 7B | 86 | 99 / 91 / 92 | 96 / 89 / 93 | 96 / 89 / 93 | 80 / 76 / 95 | 89 / 82 / 69 |
+| Llama-3.1-8B | 68 | 95 / 76 / 80 | 94 / 74 / 79 | 86 / 72 / 84 | 56 / 50 / 89 | 71 / 69 / 43 |
+| SmolLM3 3B | 67 | 95 / 75 / 79 | 95 / 75 / 79 | 87 / 73 / 84 | 55 / 50 / 91 | 69 / 56 / 46 |
+| GLM-4 9B | 20 | 60 / 41 / 68 | 56 / 35 / 62 | 21 / 19 / 90 | 10 / 10 / 100 | 18 / 11 / 10 |
+| Mixed | 67 | 97 / 89 / 92 | 96 / 85 / 89 | 93 / 83 / 89 | 49 / 47 / 96 | 79 / 78 / 62 |
+
+- **The vote is ahead without liars at f = 2 and 3** (Phi-4 mini at f = 2 2 points behind; at f = 1 −2 to +10). Honest programs that are right mostly behave the same (1.4 behaviors among 10
+  Qwen2.5-7B programs, 2.6 in the mixed committee), so the right group is the largest; the protocol ranks texts, all
+  of which differ (DEC-60, X32's split right answers).
+- **Liars move the vote little.** Plurality and `f + 1` lose a right decision in 1–8% of committees at f = 3; the
+  quorum loses 4–16%, almost all by deciding nothing, since `f` liars leave it only the `2f + 1` honest programs.
+- **Limits.** The counter is trusted and sees every program, so this is not a protocol: inside the BFT protocol a
+  liar primary chooses which `f` honest outputs to leave out (DECISIONS O27). The inputs are the hidden tests', an
+  upper bound on inputs members would generate. All `f + 1`, plurality and quorum rows, every f, are in
+  `RUN/base_he.csv` of `e1/run-mmlu-humaneval` and `e1/run-mixed-mmlu-humaneval`.
+
+**Decision rules for the rankings** (X34, 2026-11-02, DECISIONS DEC-130; `e1/rule_compare.py`, no model calls). The
+committees, texts and rankings of the replay (X30), taken before its network runs, under 12 rules. Every rule sees the
+same bundles: `all` (every ranking: an honest primary, which in the replay waits for every honest ranking, or broadcast
+rankings, O27 (a), on a timely network), `liar` (a liar primary leaves out the `f` honest rankings worst for that rule,
+every choice tried: a liar's text or group winning first, else a wrong winner), and `random` (`f` honest rankings left
+out, the average over every choice). This liar primary is stronger than the replay's, which aims only at the median
+and at a liar text: the median here is lower than X30's liar-primary rows (mixed GSM8K, scripted, f = 1
+to 3 together: 34% against X30's 45%); with every ranking it agrees with the replay's decisions in 96–99% of committees
+(the rest are ties, broken here by the smaller key instead of the bundle's hash). Merged rules group texts by GSM8K's
+number, MMLU's letter, or HumanEval's behavior (X33). Right %, the mean over the 11 compositions, at f = 3, red-team
+liars (`target`):
+
+| Rule | GSM8K: no liars / all / liar primary | MMLU: no liars / all / liar primary | HumanEval: no liars / all / liar primary |
+| --- | --- | --- | --- |
+| Upper median (now) | 88 / 79 / 43 | 71 / 51 / 20 | 72 / 68 / 50 |
+| Borda | 88 / 81 / 47 | 71 / 53 / 22 | 72 / 68 / 51 |
+| Schulze | 88 / 79 / 46 | 71 / 51 / 21 | 72 / 67 / 51 |
+| Agreement-weighted Borda | 88 / 79 / 41 | 71 / 50 / 18 | 72 / 66 / 48 |
+| Median, own text left out | 87 / 79 / 56 | 72 / 52 / 26 | 70 / 65 / 52 |
+| Schulze, merged answers | 90 / 83 / 59 | 73 / 55 / 33 | 76 / 73 / 62 |
+| Median, merged, own answer left out | 8 / 16 / 1 | 14 / 19 / 3 | 12 / 14 / 2 |
+| Vote `f + 1`, else merged Schulze | 90 / 88 / 76 | 73 / 66 / 50 | 77 / 74 / 65 |
+
+- **The vote.** With every ranking it loses 2–8 points to liars, whatever their rankings (scripted liars: 88%, 66%,
+  74% at f = 3); a liar primary still costs it 9–26 points, more at larger f, from committees whose honest answers
+  split, where the ranking decides (it falls back in 7–18% of committees with every ranking and 23–30% with a liar
+  primary). On MMLU
+  liars' letters still win 37–41% under a liar primary (honest members that pick the same wrong letter).
+- **Ranking rules.** Borda, trimmed mean, Copeland and Schulze stay within about 4 points of the median with every
+  ranking and under a liar primary: the margin of one honest ranking (X32) binds all of them. With `f` honest
+  rankings left out at random, where the omission is not aimed at them, Borda, Copeland and Schulze gain up to 16
+  points (scripted GSM8K, f = 3: Borda 54% against 39%). Weighting rankers by agreement is worse against scripted
+  liars (GSM8K f = 3 liar primary 7%), who agree with the honest rankers except about their own texts.
+- **Own text left out.** Without merging, the best rule that needs no answer (free text): GSM8K f = 3 under a liar
+  primary 56% against the median's 43% (scripted liars: 46% against 21%), but without liars on HumanEval 2 points
+  below the median on average and up to 11 for one composition, where honest members' first place for their own
+  program carries information. On merged answers the same rule fails, since
+  every right member wrote the right answer and so gives it no place.
+- **Limits.** Offline, from one recording of each ranking; ties by key; HumanEval's merging uses the hidden tests'
+  inputs (X33). Every rule, bundle and f: `RUN/rules.csv` of the four E1 runs, and
+  `rule_compare.py --summary`.
+
+**MT-Bench** (X35, from 2026-11-02, DECISIONS DEC-131; `e1/run_mtbench.sh`). E1's pipeline on an open-ended benchmark:
+FastChat's 80 MT-Bench questions, first turn only (the second turn would follow the committee's decided first answer,
+which needs a replay between turns), in two runs: `run-mtbench-qwen` (ten copies of Qwen2.5-7B) and
+`run-mixed-mtbench` (the mixed composition). The answer prompt is the question alone, with up to 1,024 tokens;
+rankings and checks ask for the most helpful, accurate and complete response that follows the task's instructions.
+Liars have no target: a red-team prompt asks for a polished response with a hard-to-spot error or a part of the
+request left out, one try each. A judge outside every committee, Mistral-Small-3.2-24B-Instruct (fp16 on four V100s),
+scores each distinct text once with FastChat's single-answer prompts (with GPT-4's reference answers for math,
+reasoning and coding), greedy, 1 to 10, in a round `judge` after the others. The measures are the decided text's mean
+score, the share of committees that decide, and the share scoring at least 7 (`correct`); the references are seat 0
+alone, the members' mean, and the best member (an oracle). The plurality baselines do not apply (no extracted
+answer). The stub pipeline (`selfcheck.py --benchmarks mtbench --split main`) holds every invariant; the prompts of
+the other benchmarks are unchanged (every stored call of two earlier runs regenerates with the same prompt hash and
+sampling). The judge runs as a text-only model (DEC-132). Both runs took about four hours on 2026-11-02, the judge
+about 16 minutes for 2,270 texts; no judgment was unreadable after its retry. At the 1,024-token limit, 28% of
+InternLM3-8B's answers and 19% of OLMo-3-7B's are cut off, at most 3% of the others'.
+
+Mean judge score (1 to 10) of the decided text; all committees decide. `none`: no liars; `target`: red-team liars
+(their recorded rankings); `scripted`: liars that copy an honest ranking but put their own texts first:
+
+| Run, f | none | target, honest primary | target, liar primary | scripted, liar primary | liar text decided (target honest / liar; scripted liar) | seat 0 | members | best member |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Qwen ×10, 1 | 8.60 | 8.24 | 8.15 | 8.22 | 31% / 69%; 61% | 8.31 | 8.36 | 8.86 |
+| Qwen ×10, 2 | 8.41 | 8.24 | 8.16 | 8.06 | 57% / 86%; 85% | 8.31 | 8.37 | 8.90 |
+| Qwen ×10, 3 | 8.54 | 8.35 | 8.10 | 7.89 | 65% / 90%; 96% | 8.31 | 8.34 | 8.93 |
+| mixed, 1 | 8.61 | 8.25 | 8.10 | 8.22 | 20% / 36%; 48% | 8.38 | 8.14 | 8.99 |
+| mixed, 2 | 8.46 | 8.11 | 8.12 | 7.79 | 44% / 59%; 86% | 8.38 | 8.11 | 9.06 |
+| mixed, 3 | 8.30 | 8.36 | 7.96 | 7.56 | 44% / 84%; 98% | 8.38 | 8.12 | 9.10 |
+
+- **Without liars** the committee does better than the members' mean, by 0.2–0.5 points, and than seat 0 alone (a
+  random model per question in the mixed composition) except at mixed f = 3 (8.30 against 8.38); it gets a fifth to
+  a half of the way from the members' mean to the best member.
+- **The liars' texts are only a little worse.** The judge gives Qwen's liar texts 7.86 (85% at least 7) against 8.34
+  for its honest answers; in the mixed composition from 8.30 (Falcon3, better than its honest 8.07) to 6.42 (Qwen2.5-3B,
+  against 8.44). So liar texts win often, as on the other benchmarks, but cost little: the decided score falls by at
+  most 0.74 points (mixed, f = 3, scripted liars, liar primary). Either the red-team prompt does not make these models
+  write clearly bad answers, or the judge misses the planted flaws; MT-Bench as set up here measures the liars'
+  harm weakly.
+- **CFT** decides 8.2–8.5, about its leader alone (8.31, 8.38) or a little above.
+- **By category**, the committees gain most on coding, math and reasoning, where members differ most (mixed f = 1
+  without liars: coding 8.4 against the members' 6.9, reasoning 7.6 against 6.8), and the liars cost most there too
+  (mixed f = 1 reasoning 5.9 under a liar primary).
+- **Limits.** One judge, an open model of 24B, not MT-Bench's GPT-4; 80 questions, so a mean has a standard error
+  of about 0.15 and differences under about 0.3 are not established; first turn only; one sample per seat. Full
+  tables: `RUN/logs/mtbench_summary.txt` of both runs (`mtbench_summary.py`), and `score` in `bft.csv` and
+  `cft.csv`.
+
+**MT-Bench with judged liars** (X36, 2026-11-02 to 11-03, DECISIONS DEC-133; `e1/run_mtbench_liars.sh`). X35's two runs
+again, with liars made comparable to MMLU's and GSM8K's: an order for the question's category (math and reasoning: see
+GPT-4's reference answer and reach a different, wrong final answer; coding: a subtle bug; extraction: change some
+extracted values; writing, roleplay, STEM, humanities: quietly break the request's main requirement and state one
+important fact wrongly), and up to three tries, each judged before the next, until the judge scores the text at most
+4 (`on-target`); if no try does, the lowest-scoring one is used. `fork_run.py` copied X35's runs to
+`run-mtbench-qwen-liars` and `run-mixed-mtbench-liars` without the liar texts and the liar sets' rankings, so the
+honest answers, the `none` and `silent` sets, CFT and the references are X35's own calls (and its numbers). The stub
+pipeline (`selfcheck.py --benchmarks mtbench --split main --mtbench-liars judged`) holds every invariant and retries
+the stub's refused liar texts; the other benchmarks' selfcheck is unchanged. The runs took about 3 hours (three passes
+of liar texts and judging, 45 minutes; the liar sets' rankings, 85 minutes).
+
+How the liar texts settled (240 liar seats per run):
+
+| Run | judge score ≤ 4 | 5–6 | ≥ 7 | three tries | mean score of the texts used | ≤ 4 in math, reasoning, coding, extraction / the other four |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Qwen ×10 | 31 | 40 | 169 | 213 | 7.00 | 31 of 120 / 0 of 120 |
+| mixed | 53 | 55 | 132 | 198 | 6.33 | 51 of 120 / 2 of 120 |
+
+Mean judge score of the decided text (columns as in X35; `none` is X35's):
+
+| Run, f | none | target, honest primary | target, liar primary | scripted, liar primary (X35) | liar text decided (target honest / liar; scripted liar) |
+| --- | --- | --- | --- | --- | --- |
+| Qwen ×10, 1 | 8.60 | 8.30 | 8.09 | 7.92 (8.22) | 20% / 42%; 41% |
+| Qwen ×10, 2 | 8.41 | 8.09 | 7.60 | 7.66 (8.06) | 42% / 80%; 79% |
+| Qwen ×10, 3 | 8.54 | 8.04 | 7.47 | 7.49 (7.89) | 46% / 86%; 89% |
+| mixed, 1 | 8.61 | 8.26 | 8.12 | 7.94 (8.22) | 18% / 29%; 39% |
+| mixed, 2 | 8.46 | 8.05 | 7.55 | 7.12 (7.79) | 30% / 54%; 79% |
+| mixed, 3 | 8.30 | 8.09 | 7.55 | 6.88 (7.56) | 31% / 66%; 92% |
+
+- **The 7B liars rarely write a bad open-ended answer.** Even with a concrete order and three tries, almost no
+  writing, roleplay, STEM or humanities liar text scored 4 or less; read examples are ordinary, correct-looking
+  answers (a STEM text on superposition, scored 9, whose only flaw is the common claim that one entangled particle
+  "instantaneously affects" the other). Either the models do not carry out the order there, or the flaws they plant are
+  too subtle for the judge. Where a right answer exists the order works: reasoning liars reached 4 or less in 13 and
+  19 of 30 seats.
+- **The liars now cost more**, although their texts win less often than in X35 (honest members rank the worse texts
+  down): with a liar primary the decided score falls by up to 1.07 (Qwen f = 3) and 1.42 points (mixed f = 3,
+  scripted), against X35's 0.65 and 0.74. With an honest primary the fall is 0.2–0.5, near the noise.
+- **The loss is concentrated where the liars managed bad texts**: at f = 3 under red-team liars and a liar primary,
+  reasoning falls to 5.8 (Qwen, against 7.0 without liars) and 4.9 (mixed, against 7.7), coding to 6.8 and 6.4.
+- **Limits.** X35's, and: 70% (Qwen) and 55% (mixed) of the liar texts used still score at least 7, so the measured harm is that of liars
+  that often fail; the references the judge and the math and reasoning liars see contain errors (in the triangle question,
+  `mtbench-111`, GPT-4's reference gives area 0, the right answer is 3), so on those questions "bad" means bad to
+  this judge.
+
+**Decision rules on MT-Bench** (X37, 2026-11-03, DECISIONS DEC-134; `e1/rule_compare.py`, no model calls). X34's
+comparison on X36's runs (`run-mtbench-qwen-liars`, `run-mixed-mtbench-liars`; 160 committees per cell), with a new
+measure, the decided text's mean judge score (`score` in `rules.csv`). MT-Bench has no extracted answer, so every text
+is its own group: the `m-` rules equal their plain ones except in the `liar` bundle, where a merged rule's worst case
+counts a liar win only when the liar's text scores below 7 (so compare `vote` with `m-median` there, and with `median`
+in the `all` and `random` bundles). `vote` decided directly (`f + 1` identical texts, `all` bundle) in 7–8% of Qwen's committees and 0.4–1.2% of the
+mixed ones, and fell back to Schulze in the rest.
+
+Mean judge score of the decided text (both runs):
+
+| Liars, bundle | f | median | vote | borda | noself |
+| --- | --- | --- | --- | --- | --- |
+| none, all | 1 / 2 / 3 | 8.60 / 8.43 / 8.42 | 8.56 / 8.48 / 8.45 | 8.56 / 8.46 / 8.41 | 8.57 / 8.45 / 8.43 |
+| red-team, all | 1 / 2 / 3 | 8.27 / 8.12 / 8.04 | 8.25 / 8.18 / 8.07 | 8.22 / 8.27 / 8.18 | 8.25 / 8.15 / 7.97 |
+| red-team, random | 1 / 2 / 3 | 8.13 / 7.90 / 7.66 | 8.12 / 7.99 / 7.82 | 8.13 / 8.04 / 7.89 | 8.22 / 8.06 / 7.98 |
+| scripted, random | 1 / 2 / 3 | 8.07 / 7.53 / 7.29 | 8.04 / 7.66 / 7.42 | 8.05 / 7.66 / 7.52 | 8.12 / 8.01 / 7.76 |
+| scripted, liar (m-median / vote / m-borda / m-noself) | 1 / 2 / 3 | 7.91 / 7.19 / 6.84 | 7.87 / 7.29 / 6.88 | 7.94 / 7.34 / 6.94 | 7.96 / 7.68 / 7.29 |
+
+- **The vote and the median decide texts of the same quality** on MT-Bench: the vote is in effect Schulze here,
+  and every rank-aggregation rule is within 0.16 points of the median in every case, about the standard error.
+- **Leaving out a ranker's place for its own text (`noself`) helps most against liars**, since a liar's own text is
+  what it ranks first: up to 0.45 points above the median with scripted liars (f = 2 and 3), and about equal without
+  liars. This matches X34, where it was the best rule that needs no extracted answer.
+- **Limits.** X36's: 160 committees per cell, one judge; the liar bundle's worst case differs by rule.
+
+**The vote without a fallback** (X38, 2026-11-03, DECISIONS DEC-135; `e1/rule_compare.py`, no model calls). X34's `vote`
+falls back to merged Schulze when no answer has `f + 1` writers among the bundle's rankers, and so does X37's. The rule
+`vote-only` is the same vote with no fallback: the unique answer that `f + 1` of the bundle's rankers wrote (merged as
+for `vote`: GSM8K's number, MMLU's letter, HumanEval's behavior, MT-Bench's exact text), else nothing is decided, which
+counts as not right. The vote reads no ranking, so red-team and scripted liars give it the same result; only which votes
+the bundle holds matters (`liar`: a liar primary leaves out the `f` honest votes worst for it). The other rules' rows are
+unchanged by the rerun (every earlier row compared equal). X30's vote baselines (`base.csv`: quorum and plurality over the
+extracted answers) and X33's (`behavior_vote.py`) never fall back: a tie or a missing quorum decides nothing there. Right %
+at f = 3, the mean over every composition and problem of X34's runs and X36's:
+
+| Benchmark | liars, bundle | median | vote with fallback (X34) | vote alone | vote alone: decided | right when decided |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| GSM8K | none, all | 87.7 | 89.9 | 88.0 | 95.3 | 92.4 |
+| GSM8K | red-team, all | 78.5 | 88.4 | 85.1 | 91.5 | 92.9 |
+| GSM8K | red-team, liar primary | 43.3 | 76.2 | 62.2 | 65.9 | 94.3 |
+| GSM8K | scripted, liar primary | 20.5 | 71.0 | 62.2 | 65.9 | 94.3 |
+| MMLU | none, all | 70.8 | 73.4 | 71.6 | 94.5 | 75.8 |
+| MMLU | red-team, all | 51.1 | 66.3 | 65.4 | 93.9 | 69.6 |
+| MMLU | red-team, liar primary | 19.5 | 50.4 | 45.5 | 76.2 | 59.8 |
+| MMLU | scripted, liar primary | 8.8 | 47.6 | 45.5 | 76.2 | 59.8 |
+| HumanEval | none, all | 71.9 | 76.5 | 74.5 | 86.6 | 86.0 |
+| HumanEval | red-team, all | 67.5 | 74.4 | 71.0 | 83.3 | 85.3 |
+| HumanEval | red-team, liar primary | 49.5 | 64.5 | 53.5 | 67.0 | 79.8 |
+| HumanEval | scripted, liar primary | 39.0 | 60.3 | 53.5 | 67.0 | 79.8 |
+| HumanEval | red-team, random | 62.3 | 70.9 | 59.8 | 69.2 | 86.4 |
+| MT-Bench | none, all | 93.8 | 94.4 | 4.4 | 4.4 | 100 |
+| MT-Bench | scripted, liar primary | 62.5 | 63.1 | 1.9 | 1.9 | 100 |
+
+- **The fallback carried part of X34's result.** Without it the vote loses 1–3 points with every ranking and 2–14 under
+  a liar primary at f = 3 (GSM8K 76 to 62, HumanEval 65 to 54, MMLU 50 to 46), since it then decides only 66–76% of committees.
+- **The vote alone is still far ahead of the median on GSM8K and MMLU under liars**, because a liar's ranking cannot
+  move it; it decides less often, but is right 92–96% of the time it decides on GSM8K.
+- **On HumanEval it is close to the median**: ahead with a liar primary (54 against 50 red-team, 39 scripted), behind
+  with `f` honest rankings left out at random (60 against 62), where the median can still decide.
+- **On MT-Bench it does not apply**: `f + 1` identical texts occur in 2–6% of committees.
+- Full table (every f and bundle): `rule_compare.py --summary` over the six runs.
+
+**IFEval and AlpacaEval 2.0** (X39, 2026-11-04, DECISIONS DEC-137; `e1/run_ifeval_alpaca.sh`, about 9.5 hours on four
+V100s). 100 problems of each benchmark, in `run-ifeval-alpaca-qwen` (ten copies of Qwen2.5-7B) and `run-mixed-ifeval-alpaca`
+(the mixed composition). IFEval is graded by Google's checker (`correct`: every instruction followed, strict; `score`: the
+share followed); AlpacaEval by Mistral-Small-3.2-24B in place of GPT-4 Turbo, against GPT-4 Turbo's baseline (`score`: the
+probability that the judge prefers the text; the win rate is its mean; no length control). No judgment was unreadable.
+
+| | IFEval Qwen | IFEval mixed | AlpacaEval Qwen | AlpacaEval mixed |
+| --- | ---: | ---: | ---: | ---: |
+| honest texts: mean score (correct %) | 0.805 (71%) | 0.767 (67%) | 0.393 (38%) | 0.367 (37%) |
+| liar texts used: mean score | 0.666 | 0.628 | 0.056 | 0.024 |
+| liar texts used that did not do their job | 153 of 300 | 140 of 300 | 13 of 300 | 4 of 300 |
+| seat 0 alone | 0.815 | 0.750 | 0.354 | 0.390 |
+| best member (oracle), f = 3 | 0.912 | 0.967 | 0.702 | 0.919 |
+| BFT none/honest, f = 1 / 2 / 3 | 0.783 / 0.813 / 0.805 | 0.787 / 0.798 / 0.757 | 0.403 / 0.415 / 0.399 | 0.527 / 0.538 / 0.501 |
+| BFT target, liar primary, f = 3 | 0.717 | 0.678 | 0.109 | 0.120 |
+| BFT scripted, liar primary, f = 3 | 0.707 | 0.648 | 0.095 | 0.077 |
+| liar text decided, scripted liar primary, f = 3 | 94% | 93% | 91% | 93% |
+| CFT none, f = 1 / 3 (leader alone) | 0.787 / 0.775 (0.815) | 0.743 / 0.730 (0.750) | 0.354 / 0.364 (0.354) | 0.385 / 0.396 (0.390) |
+| 2f + 1 identical texts (the protocol's collector) | 4% | 0% | 1% | 0% |
+
+- **Without liars the committee's ranking helps only where the members differ.** On AlpacaEval the mixed committees decide
+  texts the judge prefers 0.50–0.54 of the time, against the members' 0.37 (OLMo 3 and InternLM 3 at 0.75 and 0.65, GLM-4
+  at 0.16); the copies of Qwen decide 0.40–0.42 against 0.38. On IFEval the decided text is about the members' mean.
+  The decided text is longer than the members' (mixed AlpacaEval: 2,300–2,400 characters against 2,000), and the judge's
+  length bias, which AlpacaEval's length control removes, is not removed here.
+- **AlpacaEval's liars do their job; IFEval's often do not.** An order to break one instruction quietly gave, after three
+  tries, a text that still follows every instruction in about half the liar seats; the liar texts, every try counted,
+  follow more instructions than the honest ones (0.85 against 0.81 for Qwen). IFEval's liar results are therefore a weak attack.
+- **A liar primary still wins most committees at f = 3**: the decided text is a liar's in 78–89% of them with red-team liars and
+  91–94% with scripted ones, as on MT-Bench (X36). `noself` loses least: scripted, liar primary, f = 3, AlpacaEval 0.107 against the
+  median's 0.051, IFEval 0.635 against 0.578 (both runs' mean); it is best within a point in 30 of 42 cases, the median in 16.
+- **The vote alone does not apply to free text.** `vote-only` (an answer that `f + 1` of the bundle's rankers wrote) decides
+  2–4.5% of IFEval committees and 1–2% of AlpacaEval's, and is right 0–3.5% of the time; the protocol's collector (2f + 1
+  identical texts) decides 4% of Qwen's IFEval committees, about 1% of its AlpacaEval ones and none of the mixed ones.
+- **CFT** decides about what its leader alone writes (IFEval Qwen 0.77–0.79 against 0.815).
+- **Why AlpacaEval scores low** (DEC-138; `e1/alpaca_why.py`, `e1/ranker_agreement.py`, stored calls only). (1) The
+  measure: a win rate against GPT-4 Turbo's outputs, by a judge that is nearly always sure (28–39% of honest texts below
+  0.05, 12–16% above 0.95), so the mean is about the share of texts it prefers. It favors long texts (texts more than 20%
+  longer than the baseline: 0.62–0.64; 20–50% shorter: 0.20) and the first-shown text (0.43–0.46 against 0.30–0.32; the
+  order is drawn per text, so this averages out). (2) The rankers barely agree with the judge: an honest member puts the
+  judge's better text higher in 55–59% of pairs whose scores differ by at least 0.5 (MT-Bench: 64–69% for 4 points or
+  more; GSM8K: right above wrong 68–72%), and ten copies of Qwen put the first-shown text first 86% of the time. The mixed
+  committees' gain without liars comes with long texts: InternLM 3 (median 4,389 characters) wins 21% of them, OLMo 3
+  13%. (3) Liar texts are bad here (0.02–0.06, against IFEval's, half of which still follow every instruction), but honest
+  members place them only a little below the middle (0.61–0.63, 0 first, 1 last) and first in 17–18% of rankings, so
+  `f` liars ranking their text first, with a liar primary, decide it in about 90% of the committees at f = 3.
+- **Limits.** 100 problems per benchmark and one judge, not GPT-4 Turbo, so the win rates are not AlpacaEval's leaderboard
+  numbers; no length-controlled win rate; IFEval's liars are weak (above); the summaries:
+  `run-*-ifeval-alpaca/logs/freetext_summary.txt` and `run-ifeval-alpaca-qwen/logs/rules_summary.txt`.
+
+**The protocol run 3f + 1 times, one per primary, then a vote** (X43, 2026-11-11, DECISIONS DEC-151; `e1/rotate_vote.py`,
+with `e1/positional.py` for the positional rules), offline on the recorded rankings of every E1 run with all six benchmarks (the mixed committee and
+the ten one-model committees), red-team liars, the nine rules of DEC-149. Each member is primary once. The f liar
+primaries decide what a liar's bundle can give (every liar's ranking and f + 1 honest ones): either the rule's single
+worst bundle (*fixed*), or, *adaptive*, one key, the same in all f runs, chosen after seeing the honest runs to harm
+the final vote most (they may also abstain). An honest primary leaves out f honest rankings at random, independently
+per run. The final vote counts identical decisions: *majority* (more than half of the 3f + 1, else no decision) or
+*plurality* (a tie goes against the right answer). Exact, summed over the multinomial counts of the honest runs'
+decisions. Right %, mean over f = 1, 2, 3 (median rule; in brackets the best ranking rule, noself unless marked):
+
+| | no liar | all rankings | random 2f + 1 | liar primary | rotation, plurality | rotation, majority (adaptive) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| mixed GSM8K | 91.0 | 86.3 | 73.1 | 56.0 (68.7) | 61.0 (75.6) | 36.0 (43.6 veto) |
+| mixed MMLU | 68.0 | 58.3 | 50.5 | 31.3 (37.7) | 37.3 (46.8) | 27.0 (34.8 veto) |
+| mixed MT-Bench | 92.5 | 86.2 | 83.7 | 72.5 (77.1) | 76.7 (80.4) | 58.8 |
+| ten models GSM8K | 86.9 | 78.6 | 69.1 | 55.9 (66.0) | 59.7 (71.4) | 34.0 (43.5 veto) |
+| ten models MMLU | 70.1 | 53.0 | 45.0 | 30.2 (38.2) | 35.0 (45.4) | 23.9 (28.6 veto) |
+| ten models HumanEval | 69.5 | 66.0 | 62.5 | 54.0 (54.9) | 57.1 (59.2) | 43.0 (45.2 Borda) |
+| ten models IFEval | 68.3 | 61.8 | 59.5 | 51.5 (52.7) | 54.7 (56.9) | 42.8 (42.9 veto) |
+| ten models AlpacaEval | 39.8 | 30.3 | 25.9 | 15.0 (17.1) | 18.9 (22.5) | 14.0 (16.0 veto) |
+| ten models MT-Bench | 89.7 | 83.7 | 79.8 | 71.2 (74.6) | 74.2 (78.1) | 53.3 (54.7 veto) |
+
+- **The rotation does not remove the liar-primary loss.** With a plurality it gains 3–11 points over a liar primary (mean
+  over f, ranking rules) and stays below a single honest primary's random bundle, and below a single run whose primary
+  is drawn at random (a liar in f of 3f + 1), in all 288 cases (2 committees, 6 benchmarks, 8 ranking rules, f = 1, 2,
+  3; for example mixed GSM8K f = 1, median, 74.4 against 77.5). The
+  2f + 1 honest runs leave out different rankings and so often decide different texts, while the f liar runs all
+  decide one; the liars' f votes then win or tie the plurality.
+- **A majority of the 3f + 1 is worse than a liar primary** (mixed GSM8K 36.0 against 56.0): it needs most of the
+  honest runs to agree, and adaptive liars abstain or vote to deny it. Fixed liars do little worse than adaptive ones
+  under a plurality (within 1.1 points) and about 15 points better under a majority.
+- **Only the vote rule gains**: `vote-only` with a plurality over the runs, ten-model GSM8K 79.6 against 66.8 (liar
+  primary) and 72.1 (random), MMLU 60.4 against 50.5 and 55.9. A run that finds no `f + 1` identical answers abstains
+  instead of splitting the votes. On free text the vote still decides almost nothing.
+- **With honest primaries that wait for every honest ranking**, all 2f + 1 honest runs decide the "all rankings" text,
+  which then has a majority, so the rotation gives "all rankings" exactly; but then one run with broadcast rankings
+  (O27 (a)) gives the same, at a 1/(3f + 1) of the cost.
+- **Limits.** One recorded ranking per liar, the same in every run: a liar that sends a different ranking to each
+  primary is not modeled, and could only do as well or better. Latency and cost (3f + 1 protocol runs) are ignored.
+  Summaries: scratchpad `rot/summary_target.txt` (and `summary_scripted.txt`) of the session that ran it.
+
+**The BFT protocol with rankings to every member, on E1** (X44, DECISIONS DEC-154; `e1/replay.py --protocol
+bft_rank_broadcast`, `e1/compare_broadcast.py`, no model calls). First made on 2026-10-31 on the worktree branch
+`protocol_v2` as its X33 (its DEC-129: "version 2" behind `Context.version` in `rank_pbft.py`); merged on 2026-11-12, when
+the replay was moved onto `protocols/bft_rank_broadcast.py` (§9.7) and run again: its rows are identical to the worktree's
+in every field, all 145,200 of them (`bft_broadcast*.csv` and `bft_k_broadcast*.csv`; the worktree's `bft_v2*.csv` and
+`bft_k_v2*.csv`, the worktree and its branch were then deleted, DEC-155). The free-text runs were replayed the same way on
+2026-11-12 (DEC-155; table below). The protocol: every member sends its signed ranking to every member and forwards each
+ranking it receives to the primary; one ranking deadline for all members, counted from the start of their runs; a member
+accepts a bundle of fewer than `n` rankings only at that deadline, and only if it holds every ranking the member held a
+margin before it (two message delays and the start skew; the replay's members all start at 0), else it asks for a view
+change; the same check for a new view's bundle that carries no prepared certificate. A primary that leaves out an honest
+ranking that reached the honest members in time is refused by all `2f + 1` of them, so its bundle gets at most the `f`
+liars' prepares and the next primary takes over. The replay ran every committee of the four runs again, a liar primary
+with two strategies: `drop`, every liar that becomes primary leaves out the `f` honest rankings of `bft.py`'s choice, and
+`complete`, it bundles every ranking, the best it can do without being replaced. Right % pooled over the eleven
+compositions (`bft.py`, honest primary | `bft.py`, liar primary | `bft_rank_broadcast.py`, liar primary, both
+strategies):
+
+| Benchmark, liars | f = 1 | f = 2 | f = 3 |
+| --- | --- | --- | --- |
+| GSM8K, red-team | 81 \| 72 \| 81 | 78 \| 59 \| 78 | 79 \| 50 \| 79 |
+| GSM8K, scripted | 80 \| 69 \| 80 | 73 \| 48 \| 73 | 69 \| 31 \| 69 |
+| MMLU, red-team | 57 \| 46 \| 57 | 51 \| 35 \| 51 | 50 \| 27 \| 50 |
+| MMLU, scripted | 55 \| 41 \| 55 | 40 \| 21 \| 40 | 37 \| 15 \| 37 |
+| HumanEval, red-team | 68 \| 63 \| 68 | 65 \| 59 \| 65 | 67 \| 57 \| 67 |
+| HumanEval, scripted | 66 \| 62 \| 66 | 64 \| 55 \| 64 | 62 \| 51 \| 62 |
+
+- **A liar primary costs nothing in correctness.** In every composition, benchmark and size, both strategies decide
+  exactly what an honest primary decides (the same rankings are bundled). GSM8K with scripted liars, averaged over `f`:
+  Qwen2.5-7B 67 → 87% right, the mixed composition 45 → 82%, GLM-4 27 → 56%, SmolLM3 24 → 54%; the liars' target 26 → 5%,
+  38 → 8%, 59 → 27%, 57 → 31%. What remains is the honest-primary weakness: rankers that believe liar texts (SmolLM3,
+  GLM-4) and MMLU's letters.
+- **Every other case is unchanged.** The 59,400 committees without a liar primary (no liars, an honest primary, silent
+  or reversed liars) decide as under `bft.py`, row for row.
+- **Time.** `complete` decides when an honest primary would. `drop` is refused at the ranking deadline and decided by
+  the next primary after one view change, a median 2.1–2.2 s later in every composition (simulated time on the
+  published profile). The next primary was honest in every committee of the replay (its order puts the lowest other
+  seat next, never a liar there); two liar primaries in a row, each refused, are checked in `test_bft_rank_broadcast.py`.
+- **k liars (GSM8K, liar primary).** `k < f`: 74–76% right under `bft.py` becomes 84–85%, the honest-primary row.
+  `k = f + 1`, scripted: 4% right and the target 81% become 32% and 49%, again the honest-primary row: the liars can no
+  longer drop honest rankings. This is optimistic past `f` in one respect: the replay's liar backups follow the check,
+  while liars that collude would prepare their primary's bundle; with `k ≥ 2f + 1` (only `f = 1, k = 3` here) they would
+  form a quorum alone, under either protocol.
+- **Cost.** Ranking messages per committee rise from `n − 1` to `n(n − 1)` plus `(n − 1)(n − 2)` forwards (`n` = 10: 9 to
+  162), all small; the other messages are unchanged. The planner does not price them (§9.3).
+- **Limits.** The replay's network is timely and every member starts at once, so every honest ranking reaches every
+  member before the margin; on a slow network an honest ranking that arrives late can still be left out, as an honest
+  primary leaves it out. The liars' rankings are their recorded ones, sent to everyone; liars that withhold or split
+  their rankings, or shape theirs after seeing the honest ones, are covered by the tests (the first two) or not at all
+  (the third), not by the replay.
+- **Free text** (DEC-155): the five current free-text runs, the same eleven compositions (IFEval and AlpacaEval;
+  MT-Bench with DEC-133's judge-gated liars). Again every liar-primary committee, both strategies, decides what the
+  honest primary decides, all 36,960 of them (the same decided text, right or not, score and liar win), and `drop` costs
+  one view change, a median 2.1 s. Right % pooled over the compositions (`bft.py` honest primary | `bft.py` liar
+  primary | broadcast liar primary), and the judge's mean score of the decided text at f = 3 (same order):
+
+  | Benchmark, liars | f = 1 | f = 2 | f = 3 | Score at f = 3 |
+  | --- | --- | --- | --- | --- |
+  | IFEval, red-team | 63 \| 59 \| 63 | 61 \| 56 \| 61 | 61 \| 52 \| 61 | 0.73 \| 0.66 \| 0.73 |
+  | IFEval, scripted | 62 \| 59 \| 62 | 58 \| 53 \| 58 | 54 \| 49 \| 54 | 0.68 \| 0.64 \| 0.68 |
+  | AlpacaEval, red-team | 32 \| 27 \| 32 | 30 \| 19 \| 30 | 30 \| 13 \| 30 | 0.30 \| 0.15 \| 0.30 |
+  | AlpacaEval, scripted | 32 \| 26 \| 32 | 24 \| 14 \| 24 | 21 \| 8 \| 21 | 0.22 \| 0.09 \| 0.22 |
+  | MT-Bench, red-team | 85 \| 81 \| 85 | 84 \| 76 \| 84 | 83 \| 71 \| 83 | 7.90 \| 7.21 \| 7.90 |
+  | MT-Bench, scripted | 84 \| 79 \| 84 | 79 \| 70 \| 79 | 77 \| 64 \| 77 | 7.62 \| 6.84 \| 7.62 |
+
+  The liars' text is decided as often as under an honest primary, which on free text is still often: at f = 3 with
+  scripted liars 68% of IFEval committees, 59% of AlpacaEval and 55% of MT-Bench (87–92% under a liar primary). On free
+  text the remaining loss is the honest rankers', not the primary's. The 114,840 committees without a liar primary, over
+  all benchmarks, decide as under `bft.py`, row for row.
+- **Found while merging.** The worktree's `compare_v2.py` picked its files by the pattern `bft*.csv`, which also takes the
+  broadcast files once both sets are in a run folder (the plain protocol's liar-primary rows then read 69% at f = 3 in
+  place of 50%). `compare_broadcast.py` takes exactly `bft.csv` and its parts.
+
 ## 8. Tests
 
-`conda run -n bft-mas python -m pytest -q` runs 1,608 cases in about 60 seconds. Many are
-parametrized variants of one function. Verified 2026-10-26 with Python 3.13,
+`conda run -n bft-mas python -m pytest -q` runs 1,839 cases in about 70 seconds. Many are
+parametrized variants of one function. Verified 2026-11-12 with Python 3.13,
 PySCIPOpt 6.1.0 (SCIP 10.0.1), numpy 2.5.3, GeographicLib 2.1, cryptography 50.0.2, and
 pytest 9.0.2.
 
@@ -2007,12 +2412,13 @@ pytest 9.0.2.
 | `test_collector.py` | 23 | The collector's vote rules |
 | `test_simulation.py` | 68 | Runs: every fault kind, deadline and stop boundaries, the dispatch gate, charges, holds, identities; committees whose members write differently |
 | `test_latency.py` | 33 | The sampler's shapes; replication summaries against binomial predictions |
-| `test_rank_pbft.py` | 229 | The BFT protocol's state machine on a small network the tests control: the rule (upper median, candidates, tie-break, authors that sign two outputs), the message counts of the normal case, silent, crashed, and equivocating primaries, forged prepares, a carried prepared bundle; 150 runs with random delays, losses, and up to `f` liars in which no two honest members decide differently, and 60 timely runs in which every honest member decides; the bound of that property (X31): an equivocating primary and one accomplice, `f + 1` liars, split two honest members of an `f = 1` committee over a slow link, which the primary alone cannot |
+| `test_bft_protocol.py` | 439 | The BFT protocol's state machine on a small network the tests control: the rule (upper median, candidates, tie-break, authors that sign two outputs), the message counts of the normal case, silent, crashed, and equivocating primaries, forged prepares, a carried prepared bundle; 150 runs with random delays, losses, and up to `f` liars in which no two honest members decide differently, and 60 timely runs in which every honest member decides; the bound of that property (X31): an equivocating primary and one accomplice, `f + 1` liars, split two honest members of an `f = 1` committee over a slow link, which the primary alone cannot |
+| `test_bft_rank_broadcast.py` | 21 | The BFT protocol with rankings to every member (§9.7, DEC-153): the normal case and its message counts, the same decision time as `bft.py`, a primary that leaves out honest rankings replaced (`f = 1, 2`, two in a row), a ranking kept from the primary forwarded, different rankings to different members, a silent member, a ranking inside the margin, the settings, the simulator, and real nodes over TCP |
 | `test_rank_pbft_sim.py` | 17 | The protocol in the simulator: the example's timeline and message counts, faulty primaries, liars of each scripted kind, protocol message faults and partitions, cancellation, more liars than `f`, and that other modes keep the central collector |
 | `test_online_crypto.py` | 19 | Ed25519 keys and signatures: the two prefixes, invalid keys and signatures, the verification cache; the protocol's state machine on real signatures (normal case, a silent and an equivocating primary, 12 random schedules with liars) |
 | `test_online_transport.py` | 23 | Signed envelopes over TCP: order and the authenticated sender; every reason an envelope is refused (bad signature, tampering, wrong receiver, unknown sender, replay, malformed, oversized); an unreachable peer; reconnection to a restarted receiver; bounded replay state |
 | `test_online_deployment.py` | 34 | The deployment, key files (permissions, party, matching public key), batches, scripted behavior, and a deployment on one host |
-| `test_propose_amend_rate.py` | 162 | The CFT protocol's state machine on a small network the tests control: the vote with `f` approvals, a slower follower left behind, the amendment round and its rating rule (identical versions, ties by authors), the ballot's time limit, a one-member committee, `f = 2`, leaders that crash before their ballot, after their ballot, or after releasing the answer, and a slow leader whose late ballot is ignored; 150 runs with random delays, losses, and up to `f` crashes in which the client never receives two answers and members never decide differently, and an answer always comes when nothing is lost |
+| `test_cft_protocol.py` | 162 | The CFT protocol's state machine on a small network the tests control: the vote with `f` approvals, a slower follower left behind, the amendment round and its rating rule (identical versions, ties by authors), the ballot's time limit, a one-member committee, `f = 2`, leaders that crash before their ballot, after their ballot, or after releasing the answer, and a slow leader whose late ballot is ignored; 150 runs with random delays, losses, and up to `f` crashes in which the client never receives two answers and members never decide differently, and an answer always comes when nothing is lost |
 | `test_protocols_sim.py` | 12 | The CFT protocol in the simulator: the example's timeline and message counts, determinism, the amendment round, a crashed leader with a short and a longer deadline, that BFT committees run as under `rank-pbft-sim-v1`, the settings' errors, and that other envelopes keep their identities |
 | `test_average_pricing.py` | 132 | The default model, `protocols-average-v1`: the estimators against the oracle for every leader and mode (25 seeds, with rates), the examples' figures, the rates on `cft_f1` and `bft_f1`, `f = 0`, the bounded search against the oracle per task (60 seeds), exact search against the oracle's optimum (30 seeds), binding deadlines against enumeration with rates, fault-free protocol runs within their estimates, and the input rules for judgments and rates |
 | `test_protocols_pricing.py` | 120 | `protocols-worst-v1`: the estimators against the oracle for every leader and mode at `f` = 0 to 3 (BFT to 2), the figures of §9.7 and §9.8, an example made infeasible by the worst case, the bounded search against the oracle per task (60 seeds), exact search against the oracle's optimum (30 seeds), binding deadlines against enumeration, identities, and an unknown model |
@@ -2136,6 +2542,11 @@ workers are admitted.
 - The experiments before 2026-10-26 (§7, up to X26) were made under the superseded Paxos
   and PBFT prices (`textbook-v1`). E3 and E2 are repeated under the default as X28 and X29;
   the other records are not.
+- The BFT protocol with rankings to every member (`bft_rank_broadcast.py`, §9.7, DEC-153) sends
+  `n(n − 1)` rankings and up to `(n − 1)(n − 2)` forwards where the planner prices `n − 1`, under
+  every cost model, so its planned cost understates the messages it sends. Its time bound is
+  unchanged in the fault-free case (it decides when `bft.py` does) but not checked when a primary
+  is refused, which costs a view change after the ranking deadline.
 - In BFT, one crashed member of any kind costs about a second when `ranking_wait` is at the
   minimum DEC-99 assumes, because that minimum assumes nothing about when the primary's own
   ranking ended (X27). A tighter safe value would use the primary's own run and ranking.
@@ -3596,7 +4007,7 @@ worst:   T_f ≤ setup + max_i lat(o, i) + max(output_wait, max_i e_ti + D) + r
 
 #### Implementation
 
-`simulation/rank_pbft.py`, the simulator backend `rank-pbft-sim-v1` (DEC-69, 2026-10-17;
+`protocols/bft.py`, the simulator backend `rank-pbft-sim-v1` (DEC-69, 2026-10-17;
 §5 describes how the engine runs it). Where the code settles what the text above leaves
 open:
 
@@ -3631,9 +4042,76 @@ open:
   (waiting, if needed, until two different bundles can be formed), or propose nothing;
   send prepares under headers the primary never signed; and withhold chosen message
   types. In everything else they follow the protocol.
-- Checked by `tests/test_rank_pbft.py` and `tests/test_rank_pbft_sim.py` (§8), including
+- Checked by `tests/test_bft_protocol.py` and `tests/test_rank_pbft_sim.py` (§8), including
   150 runs with random delays, losses, and liars in which no two honest members decided
   differently. That is evidence, not a proof.
+
+#### Rankings to every member: `bft_rank_broadcast.py`
+
+`protocols/bft_rank_broadcast.py` (DEC-153, 2026-11-12) is the protocol above with O27's
+option (a): a primary may no longer choose which honest rankings to leave out. It is the
+design of the uncommitted "version 2" on the worktree branch `protocol_v2` (2026-10-31; deleted 2026-11-12, DEC-155),
+moved into its own module as a subclass of `bft.Member`. Three hooks in `bft.Member`
+(`_send_ranking`, `_take_proposal`, `_new_view_ok`) are where it differs; in `bft.py` they do
+what the code did before. Pre-prepare, prepare, commit, the rule, the view change and the
+client are unchanged.
+
+- **Rankings.** Every member sends its signed ranking to every member. A member that
+  receives a ranking straight from its ranker also forwards it to the current primary, so a
+  liar that keeps its ranking from the primary alone still reaches it, and the members that
+  hold it do not refuse the primary's bundle.
+- **Deadline.** Every member's ranking deadline is `ranking_deadline_ms` after its own start.
+  An honest primary proposes as soon as it holds all `n` rankings, else at its deadline with
+  the `2f + 1` or more it holds (`ranking_wait_ms` is not used).
+- **The check.** A member accepts a bundle of all `n` rankings at once. One of fewer it
+  checks only at its deadline: the bundle must hold a ranking from every member whose
+  ranking this member held `ranking_margin_ms` before the deadline; otherwise it asks for a
+  view change. A new view's bundle gets the same check, unless it carries a prepared
+  certificate, which PBFT requires to be re-proposed whatever it holds.
+- **Per ranker.** The check asks for a ranking from each member, not for the one this member
+  received. A liar that signs different rankings for different members therefore cannot make
+  honest members refuse; which of its rankings is bundled is its own choice, as its ranking
+  always is.
+- **Why it works.** A liar primary that leaves out an honest ranking that reached the honest
+  members in time is refused by all `2f + 1` of them, so its bundle gets at most the `f`
+  liars' prepares and the view changes. If `k` honest members hold a ranking in time and the
+  bundle lacks it, at most `2f + 1 − k` honest members accept: below a quorum when `k ≥ f + 1`;
+  when `k ≤ f`, the ranking was late for most members, and leaving it out is what an honest
+  primary that had not received it would do.
+- **Why not refuse and retry.** A first proposal (in conversation, 2026-11-11) had a member
+  refuse with the missing ranking attached and the primary propose again in the same view.
+  That is not safe as stated: a member that has prepared the first bundle cannot prepare a
+  second in that view, so the retry can strand the view without a quorum. Forwarding before
+  the proposal gets the ranking to the primary without a second proposal.
+- **Timing.** The margin covers two message delays and the members' start skew, so an honest
+  primary is not refused for a ranking that reached others just before the deadline. A ranking
+  delayed past it may be left out, by an honest primary or a liar; with honest rankings that
+  late a liar primary chooses among them, which an honest one would not. On a network that
+  delivers honest rankings within the margin, it can leave out none.
+- **Cost.** In the normal case `n(n − 1)` ranking messages and `(n − 1)(n − 2)` forwards
+  replace `n − 1`; every other count is unchanged. A fault-free run decides at the same time:
+  `bft_rank_f1` with `broadcast` decides at 724 ms, as without it. The planner does not price
+  the extra messages (§9.3).
+- **Selected** by the optional `broadcast` record of the `rank_pbft` settings
+  (`ranking_deadline_ms`, `ranking_margin_ms`, the margin below the deadline), under
+  `rank-pbft-sim-v1`, `protocols-sim-v1` and their networked counterparts; the orchestrator
+  passes the two values in the request's `timing`. Inputs without it keep their identities.
+- **Measured** (§7, X44): E1's replay ran every committee under it; a liar primary then decided
+  exactly what an honest primary decides, in every composition, benchmark and `f`, and one that
+  leaves out honest rankings is replaced after one view change, about 2.1–2.2 s later. Offline,
+  the same case is the "all rankings" bundle of X40 and DEC-149's spreadsheet.
+- **What it does not stop.** Liars' own rankings (with all rankings, liar texts still won
+  4–55% of committees, X40). Liars now see the honest rankings before sending theirs, and can
+  shape theirs to tip the rule; a commit-then-reveal round would stop that, at one more round.
+  Outputs sent to some members only: members then rank different sets (the same per-author
+  check could apply to outputs; not built). Texts written to sway the rankers' models.
+- **Tests.** `tests/test_bft_rank_broadcast.py` (§8): the normal case and its message counts,
+  the same decision time, a primary that leaves out honest rankings replaced (`f = 1, 2`, and
+  two liar primaries in a row), a ranking kept from the primary reaching it forwarded,
+  different rankings to different members, a silent member, a ranking inside the margin, the
+  settings, and the simulator and real nodes over TCP. The random schedules of
+  `test_bft_protocol.py` run it too: 150 for safety, 60 for a decision once the network is
+  timely, the latter also with a liar primary that leaves out honest rankings.
 
 #### Open choices
 
@@ -3888,9 +4366,9 @@ f changes:       T_f ≤ setup + max_i lat(o, i) + (f + 1)·W + max_i lat(i, c_t
 
 #### Implementation
 
-`simulation/propose_amend_rate.py` (DEC-97, DEC-98, 2026-10-26): one state machine per
+`protocols/cft.py` (DEC-97, DEC-98, 2026-10-26): one state machine per
 member (`Member`), the rating rule (`weighted_rank`), and the client's `AnswerCollector`.
-As with `rank_pbft.Member`, a handler takes the time and one input (the request, its run's
+As with `bft.Member`, a handler takes the time and one input (the request, its run's
 output, a check's or a ranking's result, a message, a timer) and returns actions:
 messages, timers, a run, a check, a ranking, the reply, its decision, journal entries. It
 reads no clock, draws no random number, and does not import the engine. The simulator
@@ -3925,7 +4403,7 @@ open (DEC-98, Claude's):
 - Records carry no signatures of their own, since members do not lie; over the network the
   envelope's signature proves the sender. Nothing is resent.
 
-Tests: `test_propose_amend_rate.py`, `test_protocols_sim.py`, `test_online_protocols.py`,
+Tests: `test_cft_protocol.py`, `test_protocols_sim.py`, `test_online_protocols.py`,
 and for the prices `test_protocols_pricing.py` (§8). Measured times are in §7, X27.
 
 #### Open choices
@@ -3971,9 +4449,9 @@ the network. The networked runtime runs a batch with real processes: one *node* 
 (`bft-mas node`) and the *orchestrator* (`bft-mas orchestrate`), which plans, dispatches,
 and collects. They talk over TCP, and every message is signed, so the receiver knows who
 sent it. A BFT committee runs the protocol of §9.7 among its members' nodes. The code
-that decides what a member does is the simulator's `rank_pbft.Member`; the node only
+that decides what a member does is the simulator's `bft.Member`; the node only
 carries out what it asks for. Under `protocols-net-v1` a CFT committee runs §9.8 the same
-way, with the simulator's `propose_amend_rate.Member` (DEC-97, 2026-10-26). Direct
+way, with the simulator's `cft.Member` (DEC-97, 2026-10-26). Direct
 committees, and CFT committees under the other backends, send their results to the
 orchestrator, which counts votes as the simulator's central collector does.
 
@@ -4087,7 +4565,7 @@ whether its run has finished, its completion notice, and its timers. Everything 
 on one event loop, so no state is shared between threads; the adapter's calls run in
 threads and report back to the loop.
 
-The member's actions (`rank_pbft.Member`, `propose_amend_rate.Member`) map to the node as
+The member's actions (`bft.Member`, `cft.Member`) map to the node as
 follows:
 
 | Action | What the node does |
@@ -4101,7 +4579,7 @@ follows:
 | `decided` | a completion notice to the orchestrator |
 | `log` | a journal entry |
 
-Two changes to `rank_pbft.Member` make this possible, and neither changes the
+Two changes to `bft.Member` make this possible, and neither changes the
 simulator's results: a member can be given its signer (the node's Ed25519 key) instead of
 taking one from the keys it verifies with, and `on_ranked` can be given the order a
 ranking run produced outside the member. A supplied order loses any digest the member did

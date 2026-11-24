@@ -1,5 +1,7 @@
-"""Rank, then agree: the BFT protocol of DESIGN.md section 9.7, as the simulator backend
-`rank-pbft-sim-v1` (DECISIONS DEC-64 to DEC-69).
+"""Rank, then agree: the BFT protocol of DESIGN.md section 9.7 (DECISIONS DEC-64 to DEC-69), run by the
+simulator under `rank-pbft-sim-v1` and `protocols-sim-v1` and by the networked runtime's nodes. Until DEC-152
+this module was `simulation/rank_pbft.py`. `bft_rank_broadcast.py` is the same protocol with every ranking sent
+to every member (DEC-153).
 
 Every member runs the task, sends its signed output to every other member, ranks the outputs it
 holds (its own included), and sends its signed ranking to the primary. The primary proposes a
@@ -470,15 +472,20 @@ class Member:
         self.ranking = self.signer.sign(self.ctx.stamp("ranking", ranker=self.me, order=entries))
         self.rankings[self.me] = self.ranking
         self._log("ranked", order=[e["digest"] for e in entries])
+        self._send_ranking(now)
+        if self.decided is None:
+            self.actions.append(("timer", f"view:{self.view}", now + self._timeout(self.view)))
+        self._maybe_propose(now)
+        return self._take()
+
+    def _send_ranking(self, now: int):
+        """Send this member's ranking: to the primary, or, as the primary, start waiting for the others'.
+        `bft_rank_broadcast.Member` sends it to every member instead."""
         primary = self.ctx.primary(self.changing if self.changing is not None else self.view)
         if primary != self.me:
             self._send(primary, "ranking", {"ranking": self.ranking})
         else:
             self.actions.append(("timer", "rankings", now + self.timing["ranking_wait"]))
-        if self.decided is None:
-            self.actions.append(("timer", f"view:{self.view}", now + self._timeout(self.view)))
-        self._maybe_propose(now)
-        return self._take()
 
     # -- messages --------------------------------------------------------------------------------
 
@@ -608,6 +615,10 @@ class Member:
         if not valid_bundle(self.ctx, self.keys, bundle):
             self._prove(now, v, {"kind": "invalid_bundle", "header": header, "bundle": bundle})
             return
+        self._take_proposal(now, header, bundle)
+
+    def _take_proposal(self, now: int, header: dict, bundle: list):
+        """A valid proposal for the current view: accept it. `bft_rank_broadcast.Member` checks it first."""
         self._accept(now, header, bundle)
 
     def _on_prepare(self, now, sender, body):
@@ -743,9 +754,15 @@ class Member:
                 self.proofs.append((w, "invalid_new_view"))
                 self._change_view(now, w + 1, {"kind": "invalid_new_view", "new_view": nv})
             return
+        if not self._new_view_ok(now, w, nv):
+            return
         for vc in nv["view_changes"]:
             self.view_changes[w].setdefault(vc["sender"], vc)
         self._enter(now, w, nv["header"], nv["bundle"])
+
+    def _new_view_ok(self, now: int, w: int, nv: dict) -> bool:
+        """Whether to enter view `w` with this valid new view. `bft_rank_broadcast.Member` checks its bundle."""
+        return True
 
     def _enter(self, now: int, w: int, header: dict, bundle: list):
         if self.changing != w:

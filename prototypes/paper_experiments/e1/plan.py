@@ -88,6 +88,10 @@ def main():
     ap.add_argument("--benchmarks", default=",".join(BENCHMARKS), help="e.g. gsm8k, to run one benchmark first")
     ap.add_argument("--k-compositions", default="", help="compositions that also get liars k != f (DEC-124)")
     ap.add_argument("--k-pairs", default=K_PAIRS)
+    ap.add_argument("--ballots", action="store_true",
+                    help="also the approval and tied-ranking rounds (DEC-157)")
+    ap.add_argument("--mtbench-liars", choices=("judged",), default=None,
+                    help="MT-Bench liars with orders by category, retried until the judge scores them low (DEC-133)")
     args = ap.parse_args()
     benchmarks = args.benchmarks.split(",")
     problems = {pid: p for pid, p in load_problems(args.split).items() if p["benchmark"] in benchmarks}
@@ -98,6 +102,10 @@ def main():
         problems = {pid: problems[pid] for pid in keep}
     plan = build(problems, args.compositions.split(","), [c for c in args.k_compositions.split(",") if c],
                  args.k_pairs)
+    if args.ballots:                                # absent otherwise: no approval or tied-ranking round (DEC-157)
+        plan["ballots"] = True
+    if args.mtbench_liars:                          # absent otherwise: DEC-131's one try
+        plan["mtbench_liars"] = args.mtbench_liars
     save_json(f"{args.run}/plan.json", plan)
     print(f"plan: {len(problems)} problems, compositions {', '.join(plan['compositions'])}")
 

@@ -38,8 +38,8 @@ from bft_mas.runtime import (
     CHARGING_POLICY, EPOCH, TERMINAL, SlotLedger, TaskState, attempt_id, charge, plan_id, recheck, threshold, transition,
 )
 from bft_mas.simulation.collector import Collector
-from bft_mas.simulation import propose_amend_rate as par
-from bft_mas.simulation.rank_pbft import Context, ReplyCollector, primaries
+from bft_mas.protocols import cft as par
+from bft_mas.protocols.bft import Context, ReplyCollector, primaries
 from bft_mas.workloads import EXECUTORS, RESULT_POLICIES, digest
 
 RUNTIME_VERSION = "net-runtime-v1"
@@ -256,6 +256,9 @@ class Orchestrator:
                     body.update(committee=list(entry.ctx.members), primaries=list(entry.ctx.primaries), f=c.f,
                                 timing={"output_wait_ms": timing.output_wait_ms, "ranking_wait_ms": timing.ranking_wait_ms,
                                         "view_timeout_ms": timing.view_timeout_ms})
+                    if timing.broadcast:                  # rankings to every member (DEC-153)
+                        body["timing"].update(ranking_deadline_ms=timing.broadcast.ranking_deadline_ms,
+                                              ranking_margin_ms=timing.broadcast.ranking_margin_ms)
                 self.transport.send(agent_party(member), "request", c.task_id, attempt, body)
 
     # -- inbound ---------------------------------------------------------------------------------

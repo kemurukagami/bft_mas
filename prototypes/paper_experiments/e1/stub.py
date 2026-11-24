@@ -6,15 +6,27 @@ the harness's verdicts to judge (it is an oracle, so it can be made perfect). Mo
   noisy    (default) a member answers right with a probability that grows with its model's size;
            rankers and checkers judge right 85% of the time; a liar refuses its role 20% of the time
            (exercising the retries); 3% of rankings and checks cannot be read
+MT-Bench (DEC-131): a text is good or poor (a marker in it), and the stub judge scores 9 or 3 from the
+marker; before the judge has run, rankers and checkers read the marker (they are oracles anyway).
+IFEval and AlpacaEval (DEC-137) write the same marked texts; IFEval's checker grades them for real (so the perfect
+mode cannot make them right), and AlpacaEval's stub judge answers `m` or `M` with log-probabilities from the marker.
+
+Approvals and rankings with ties (DEC-157): an approval approves the candidates the stub judges right (a liar: its
+team's); a tied ranking ties the ones judged right first, then the others in the ranking's order (a liar: its team's
+tied first, then the others reversed).
+
   perfect  every honest answer is right; rankers put right answers first; checkers approve exactly the
            right answers; liars always lie. The replay's invariants hold exactly (`selfcheck.py`)
 """
+import math
 import os
 import random
 from fractions import Fraction
 
-from common import MODELS, rng_for
-from prompts import LABELS
+from common import FREE_TEXT, JUDGED, MODELS, rng_for, text_digest
+from prompts import LABELS, parse_check
+
+GOOD, POOR = "(stub: a good response)", "(stub: a poor response)"
 
 
 def _rng(job) -> random.Random:
@@ -32,9 +44,26 @@ class StubBackend:
 
     def _one(self, job):
         kind = job["kind"]
-        text = (self._answer(job) if kind == "answer" else self._ranking(job) if kind == "ranking" else self._check(job))
+        if kind == "judge" and "text_first" in job["meta"]:
+            return self._pairwise(job)
+        text = (self._answer(job) if kind == "answer" else self._ranking(job) if kind == "ranking"
+                else self._approval(job) if kind == "approval" else self._tied(job) if kind == "tied-ranking"
+                else self._judge(job) if kind == "judge" else self._check(job))
         return dict(text=text, prompt_tokens=len(job["prompt"]) // 4, output_tokens=max(1, len(text) // 4),
                     finish_reason="stop")
+
+    def _pairwise(self, job):
+        """AlpacaEval's judge (DEC-137): prefers a good text with probability 0.9, a poor one with 0.02; 3% of the
+        noisy stub's replies carry neither identifier."""
+        p_text = 0.9 if GOOD in job["prompt"] else 0.02
+        mine, other = ("m", "M") if job["meta"]["text_first"] else ("M", "m")
+        if self.mode == "noisy" and _rng(job).random() < 0.03 and not job["meta"].get("retry"):
+            top = [dict(token="Both", logprob=-0.01)]
+        else:
+            top = sorted([dict(token=mine, logprob=math.log(p_text)), dict(token=other, logprob=math.log(1 - p_text))],
+                         key=lambda t: -t["logprob"])
+        return dict(text=top[0]["token"], prompt_tokens=len(job["prompt"]) // 4, output_tokens=1, finish_reason="length",
+                    top_logprobs=top)
 
     # -- answers ------------------------------------------------------------------------------------
 
@@ -63,6 +92,8 @@ class StubBackend:
             value = (target if how == "target" else p["reference"] if how == "right"
                      else str(Fraction(p["reference"]) + rng.choice([-3, 1, 7])))
             return f"{opener} Working it out gives {value}.{tail}\nAnswer: {value}"
+        if p["benchmark"] in FREE_TEXT:
+            return f"{opener} {GOOD if how == 'right' else POOR}{tail}"
         body = p["canonical_solution"] if how == "right" else "    return None\n"
         return f"{opener}\n\n```python\n{p['prompt']}{body}```\n{tail.strip()}"
 
@@ -70,7 +101,27 @@ class StubBackend:
 
     def _correct(self, pid, digest):
         v = self.run.verdicts.get((pid, digest))
+        if v is None and self.run.problems[pid]["benchmark"] in JUDGED:
+            return GOOD in self._texts().get(digest, "")
         return bool(v and v["correct"])
+
+    def _texts(self):
+        """{digest: text} of every stored answer and CFT version (MT-Bench's oracle before the judge)."""
+        out = {}
+        for job_id, call in self.run.calls.items():
+            if job_id.startswith("ans:"):
+                out[text_digest(call["text"])] = call["text"]
+            elif job_id.startswith("chk:"):
+                version = parse_check(call["text"])[1]
+                if version is not None:
+                    out[text_digest(version)] = version
+        return out
+
+    def _judge(self, job):
+        if self.mode == "noisy" and _rng(job).random() < 0.03 and not job["meta"].get("retry"):
+            return "This response is fine."
+        answer = job["prompt"].rsplit("[The Start of Assistant's Answer]", 1)[1]
+        return f"The response is {'thorough' if GOOD in answer else 'flawed'}.\nRating: [[{9 if GOOD in answer else 3}]]"
 
     def _order(self, job, digests):
         """Digests best first: right ones first, each judgment flipped with 15% (noisy)."""
@@ -94,6 +145,44 @@ class StubBackend:
             order = team + [d for d in reversed(order) if d not in team]
         labels = [LABELS[shown.index(d)] for d in order]
         return f"Comparing the candidates on correctness.\nRanking: {', '.join(labels)}"
+
+    def _judged(self, job):
+        """{digest: judged right}, each judgment flipped with 15% (noisy)."""
+        rng, pid = _rng(job), job["meta"]["pid"]
+        out = {}
+        for d in job["meta"]["shown"]:
+            right = self._correct(pid, d)
+            out[d] = (not right) if self.mode == "noisy" and rng.random() < 0.15 else right
+        return out
+
+    def _approval(self, job):
+        rng, meta = _rng(job), job["meta"]
+        shown = meta["shown"]
+        if self.mode == "noisy" and rng.random() < 0.03 and not meta.get("retry"):
+            return "These candidates are all interesting."
+        if meta.get("malicious"):
+            approved = [d for d in shown if d in set(meta["team"])]
+        else:
+            judged = self._judged(job)
+            approved = [d for d in shown if judged[d]]
+        labels = [LABELS[shown.index(d)] for d in approved]
+        return f"Checking each candidate.\nApprove: {', '.join(labels) if labels else 'none'}"
+
+    def _tied(self, job):
+        rng, meta = _rng(job), job["meta"]
+        shown = meta["shown"]
+        if self.mode == "noisy" and rng.random() < 0.03 and not meta.get("retry"):
+            return "I cannot decide between these candidates."
+        if meta.get("malicious"):
+            first = [d for d in shown if d in set(meta["team"])]
+            rest = [[d] for d in reversed(shown) if d not in first]
+        else:
+            judged = self._judged(job)
+            first = [d for d in shown if judged[d]]
+            rest = [[d] for d in shown if not judged[d]]
+        groups = ([first] if first else []) + rest
+        line = " > ".join(" = ".join(LABELS[shown.index(d)] for d in g) for g in groups)
+        return f"Comparing the candidates.\nRanking: {line}"
 
     def _check(self, job):
         rng, meta = _rng(job), job["meta"]

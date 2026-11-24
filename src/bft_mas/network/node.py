@@ -3,7 +3,7 @@ the tasks the orchestrator dispatches to its agent.
 
 For each request it runs the task through its adapter. Under `central-net-v1` it then sends the
 result to the orchestrator's collector and a completion notice. Under `rank-pbft-net-v1` it hosts
-the member's state machine of DESIGN.md section 9.7 (`simulation/rank_pbft.Member`, the same code
+the member's state machine of DESIGN.md section 9.7 (`protocols/bft.Member`, the same code
 the simulator runs) and carries out its actions: messages to the other members and the reply to the
 client over the transport, timers on the event loop, and the ranking run through the adapter. The
 member signs with the node's Ed25519 key and checks the other members' signatures with their
@@ -26,8 +26,8 @@ from bft_mas.network.records import (
     BACKENDS, CENTRAL_BACKEND, ORCHESTRATOR, PROTOCOLS_BACKEND, RANK_PBFT_BACKEND, Deployment, agent_party,
 )
 from bft_mas.network.transport import Transport
-from bft_mas.simulation import propose_amend_rate as par
-from bft_mas.simulation.rank_pbft import Context, Member
+from bft_mas.protocols import bft_rank_broadcast, cft as par
+from bft_mas.protocols.bft import Context, Member
 from bft_mas.simulation.records import PROTOCOL_TYPES
 from bft_mas.workloads import EXECUTORS, RESULT_POLICIES, digest
 
@@ -38,6 +38,7 @@ REQUEST_FIELDS = frozenset({"task_id", "task_version", "attempt_id", "epoch", "m
 PROTOCOL_FIELDS = frozenset({"committee", "primaries", "f", "timing"})       # rank, then agree
 CFT_FIELDS = frozenset({"committee", "leaders", "f", "timing"})             # propose, amend, rate
 TIMING_FIELDS = ("output_wait_ms", "ranking_wait_ms", "view_timeout_ms")
+BROADCAST_FIELDS = ("ranking_deadline_ms", "ranking_margin_ms")                   # with rankings to every member
 CFT_TIMING_FIELDS = ("leader_wait_ms", "ballot_wait_ms", "ranking_wait_ms", "store_wait_ms")
 CONTEXT = ("task_id", "task_version", "attempt_id", "epoch", "input_digest", "result_policy", "agreement_backend")
 MAX_CLOCK_SKEW_MS = 5_000          # how far the orchestrator's clock may be from the node's
@@ -185,8 +186,12 @@ class Node:
             if (not isinstance(order, list) or not all(isinstance(m, str) for m in order)
                     or sorted(order) != sorted(committee)):
                 return "BAD_COMMITTEE"
+            if kind == "bft" and isinstance(timing, dict) and set(BROADCAST_FIELDS) <= set(timing):
+                fields = fields + BROADCAST_FIELDS     # rankings to every member (DEC-153)
             if (not isinstance(timing, dict) or set(timing) != set(fields) or not all(_int(timing[k]) for k in fields)
                     or (timing.get("view_timeout_ms") == 0 if kind == "bft" else min(timing.values()) < 1)):
+                return "MALFORMED"
+            if "ranking_deadline_ms" in timing and not 0 <= timing["ranking_margin_ms"] < timing["ranking_deadline_ms"]:
                 return "MALFORMED"
         return None
 
@@ -225,7 +230,12 @@ class Node:
             timing = {"output_wait": body["timing"]["output_wait_ms"] * 1000,
                       "ranking_wait": body["timing"]["ranking_wait_ms"] * 1000,
                       "view_timeout": body["timing"]["view_timeout_ms"] * 1000}
-            attempt.member = Member(ctx, self.agent_id, keys, timing, None, self.behavior, self.signer)
+            member_class = Member
+            if "ranking_deadline_ms" in body["timing"]:          # rankings to every member (DEC-153)
+                member_class = bft_rank_broadcast.Member
+                timing.update(ranking_deadline=body["timing"]["ranking_deadline_ms"] * 1000,
+                              ranking_margin=body["timing"]["ranking_margin_ms"] * 1000)
+            attempt.member = member_class(ctx, self.agent_id, keys, timing, None, self.behavior, self.signer)
             self._act(attempt, attempt.member.on_start(self.now()))
             for _, sender, held in self._release_pending(attempt_id):
                 self._on_protocol(sender, held)
@@ -373,7 +383,7 @@ class Node:
         self.transport.send(to, kind, attempt.task_id, attempt.attempt_id, body)
 
     def _act(self, attempt: _Attempt, actions: list):
-        """Carry out a protocol member's actions (see `rank_pbft.Member`)."""
+        """Carry out a protocol member's actions (see `bft.Member`)."""
         loop = asyncio.get_running_loop()
         for action in actions:
             kind = action[0]

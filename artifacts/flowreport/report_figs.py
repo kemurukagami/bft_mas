@@ -36,6 +36,7 @@ NAME = {"planner": "planner", "compute-only": "compute-only", "co-located": "co-
 RULE = {"cheapest-anywhere": "compute-only", "cheapest-in-region": "co-located"}     # E3's names for E2's rules
 SOPH = ("leader-region flow",)
 E2_REC = os.path.join(PE, "results/avg_e2_plans.csv")
+E2_SHARES = os.path.join(PE, "results/shares_e2_plans.csv")      # DEC-140: 40% and 60% of each pool
 
 
 def save(fig, out, name):
@@ -94,12 +95,14 @@ def label_ends(ax, items, gap, log=False, x_factor=1.12, fontsize=6):
 
 E3_HUBS = os.path.join(DATA, "e3t/*.csv")     # the planner alone on 510 batches (e3_scaling.py)
 E3_BRUTE = os.path.join(PE, "results/avg_e3_brute.csv")
-SHARE = {10: "#86b6ef", 20: "#2a78d6", 30: "#104281"}          # one hue (the planner's), light to dark by task share
+# one hue (the planner's), light to dark by task share: the palette's ordinal blue ramp (40% added by DEC-140)
+SHARE = {10: "#86b6ef", 20: "#5594e6", 30: "#2f78d6", 40: "#1c5cab", 50: "#123f7a", 60: "#0a2550"}
+E3_SHARES = os.path.join(PE, "results/shares_e3_hubs.csv")      # DEC-140: 40% tasks, the planner alone
 DIST = {"even": "-", "uneven": (0, (3, 1.5))}
 
 
 def hubs():
-    rows = read(E3_HUBS)
+    rows = read(E3_HUBS) + read(E3_SHARES)
     for r in rows:
         for k in ("agents", "task_percent", "width_km", "seed", "regions", "tasks"):
             r[k] = int(r[k])
@@ -143,11 +146,13 @@ def figure_planner_time(out):
     widths = sorted({r["width_km"] for r in big})
     fig, (a, b) = plt.subplots(1, 2, figsize=(7.0, 2.75), gridspec_kw={"wspace": 0.28, "width_ratios": [1.3, 1]})
     hs = []
-    for share, color in SHARE.items():
+    shares = sorted({r["task_percent"] for r in w150})
+    for share in shares:
+        color = SHARE[share]
         pts = [r for r in w150 if r["task_percent"] == share]
         for dist in DIST:
             mine = [r for r in pts if r["distribution"] == dist]
-            off = {10: 0.95, 20: 1.0, 30: 1.05}[share] * (0.985 if dist == "even" else 1.015)
+            off = (1 + 0.05 * (shares.index(share) - (len(shares) - 1) / 2)) * (0.985 if dist == "even" else 1.015)
             a.scatter([r["agents"] * off for r in mine], [r["total_s"] for r in mine], s=5, linewidth=0.5, alpha=0.55,
                       zorder=2, facecolor=color if dist == "even" else "white", edgecolor=color)
         med = [st.median(r["total_s"] for r in pts if r["agents"] == x) for x in sizes]
@@ -174,8 +179,9 @@ def figure_planner_time(out):
     a.set_ylabel("planning time (s)")
     a.set_title("(a) Time against agents", loc="left", pad=4)
     a.legend(handles=hs, loc="upper left", fontsize=5.6, handlelength=1.8, borderaxespad=0.3, labelspacing=0.35)
-    jitter = {(10, "even"): -0.27, (10, "uneven"): -0.18, (20, "even"): -0.05, (20, "uneven"): 0.04,
-              (30, "even"): 0.17, (30, "uneven"): 0.26}
+    big_shares = sorted({r["task_percent"] for r in big})
+    step = 0.6 / (2 * len(big_shares))
+    jitter = {(k, d): -0.3 + step * (2 * i + j + 0.5) for i, k in enumerate(big_shares) for j, d in enumerate(("even", "uneven"))}
     for r in big:
         x = widths.index(r["width_km"]) + jitter[r["task_percent"], r["distribution"]]
         color = SHARE[r["task_percent"]]
@@ -368,7 +374,7 @@ def figure_optimum(out):
 # ---- E2: cost against the planner -------------------------------------------------------------------------------
 
 def e2_rows():
-    rec = [r for r in read(E2_REC) if r["method"] in ("greedy", "compute-only", "co-located", "planner")]
+    rec = [r for r in read(E2_REC) + read(E2_SHARES) if r["method"] in ("greedy", "compute-only", "co-located", "planner")]
     new = [r for r in read(os.path.join(DATA, "e2/*.csv"))]
     for r in rec + new:
         for k in ("agents", "tasks", "seed", "message_factor"):
@@ -468,7 +474,8 @@ def figure_e2_time(out):
             idx = [i for i in g if i in have]
             c.plot(idx, [st.mean(100 * int(r["served"]) / r["tasks"] for r in pts if (r["agents"], r["tasks"]) == cells[i])
                          for i in idx], color=COLOR[m], marker=MARK[m], markersize=2.8, linewidth=1.1, zorder=3)
-    c.set_ylim(84, 101.5)
+    served = [100 * int(r["served"]) / r["tasks"] for r in rec if r["message_factor"] == 1]
+    c.set_ylim(min(84, 5 * int(min(served) / 5) - 1), 101.5)
     c.set_ylabel("tasks served (%)")
     c.set_title("(c) Tasks served, messages × 1", loc="left", pad=3)
     cell_axis(c, cells, pools, groups, label=False)

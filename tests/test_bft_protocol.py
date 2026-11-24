@@ -1,6 +1,8 @@
-"""The `rank-pbft-sim-v1` protocol state machine (DESIGN.md section 9.7), on a small deterministic
+"""The BFT protocol state machine (`protocols/bft.py`, DESIGN.md section 9.7), on a small deterministic
 network that these tests control: every message takes `delay(kind, sender, receiver)` µs, or is lost
-when that returns None. Members are a1 ... a(3f+1); the primary of view 0 is the leader."""
+when that returns None. Members are a1 ... a(3f+1); the primary of view 0 is the leader. The random-schedule
+tests also run the broadcast variant (`protocols/bft_rank_broadcast.py`, DEC-153); its own tests are in
+`test_bft_rank_broadcast.py`."""
 
 from collections import Counter
 import heapq
@@ -8,14 +10,17 @@ import random
 
 import pytest
 
-from bft_mas.simulation.rank_pbft import (
+from bft_mas.protocols.bft import (
     Context, Keys, Member, ReplyCollector, best_certificate, primaries, proof_view, rule, upper_median, valid_bundle,
 )
+from bft_mas.protocols import bft_rank_broadcast
 from bft_mas.simulation.records import Byzantine
 from bft_mas.workloads import RESULT_POLICIES, canonical_bytes, digest
 
 POLICY = RESULT_POLICIES["exact-output-v1"]
 TIMING = {"output_wait": 500_000, "ranking_wait": 20_000, "view_timeout": 1_000_000}
+# The broadcast variant: one ranking deadline from the start, and the margin before it.
+TIMING_BROADCAST = {**TIMING, "ranking_deadline": 300_000, "ranking_margin": 60_000}
 
 
 def text(word: str) -> str:
@@ -33,8 +38,9 @@ def quality_judge(quality):
 
 class Net:
     def __init__(self, f=1, answers=None, behaviors=None, leader="a1", delay=None, quality=None,
-                 run_us=None, ranking_us=10_000, crashed_at=None, keyring=None):
-        """`keyring`, if given, is (keys that verify, {member: its signer}), e.g. real Ed25519 keys."""
+                 run_us=None, ranking_us=10_000, crashed_at=None, keyring=None, broadcast=False):
+        """`keyring`, if given, is (keys that verify, {member: its signer}), e.g. real Ed25519 keys.
+        `broadcast`: members are `bft_rank_broadcast.Member`s with `TIMING_BROADCAST`."""
         self.members_ids = tuple(f"a{i}" for i in range(1, 3 * f + 2))
         self.ctx = Context("t1", "att1", self.members_ids, primaries(self.members_ids, leader), f, POLICY)
         self.keys = Keys("secret", self.members_ids) if keyring is None else keyring[0]
@@ -42,7 +48,8 @@ class Net:
         answers = answers or {m: m for m in self.members_ids}
         judge = quality_judge(quality or {})
         behaviors = behaviors or {}
-        self.members = {m: Member(self.ctx, m, self.keys, TIMING, judge, behaviors.get(m), signers.get(m))
+        cls, timing = (bft_rank_broadcast.Member, TIMING_BROADCAST) if broadcast else (Member, TIMING)
+        self.members = {m: cls(self.ctx, m, self.keys, timing, judge, behaviors.get(m), signers.get(m))
                         for m in self.members_ids}
         self.client = ReplyCollector(self.ctx, self.keys)
         self.delay = delay or (lambda kind, s, r: 1_000)
@@ -288,8 +295,9 @@ def test_a_colluding_primary_and_member_lift_an_honest_output():
     assert net.result == digest({"answer": "a2"})
 
 
+@pytest.mark.parametrize("broadcast", [False, True])
 @pytest.mark.parametrize("seed", range(150))
-def test_honest_members_never_decide_different_bundles(seed):
+def test_honest_members_never_decide_different_bundles(seed, broadcast):
     """Random delays, losses of up to 10% of messages, and one or two members that lie in random ways."""
     rng = random.Random(seed)
     f = 1 if seed % 3 else 2
@@ -313,7 +321,7 @@ def test_honest_members_never_decide_different_bundles(seed):
             return None
         return rng.randint(1, 300_000)
 
-    net = Net(f=f, behaviors=behaviors, leader=leader, delay=delay,
+    net = Net(f=f, behaviors=behaviors, leader=leader, delay=delay, broadcast=broadcast,
               run_us={m: rng.randint(50_000, 400_000) for m in ids}).run(until=60_000_000)
     assert len(net.bundles(liars=liars)) <= 1
     results = {net.members[m].decided[2]["result"] for m in ids if m not in liars and net.members[m].decided}
@@ -371,9 +379,11 @@ def test_f_liars_cannot_split_the_honest_members():
     assert any(d["kind"] == "two_headers" for _, _, d in net.logged("proof"))
 
 
+@pytest.mark.parametrize("broadcast", [False, True])
 @pytest.mark.parametrize("seed", range(60))
-def test_a_decision_once_the_network_is_timely(seed):
-    """Without losses and with f members that lie, every honest member decides."""
+def test_a_decision_once_the_network_is_timely(seed, broadcast):
+    """Without losses and with f members that lie, every honest member decides; with broadcast rankings also
+    when a liar primary leaves out honest rankings (it is replaced)."""
     rng = random.Random(1000 + seed)
     f = 1 if seed % 2 else 2
     ids = [f"a{i}" for i in range(1, 3 * f + 2)]
@@ -382,8 +392,10 @@ def test_a_decision_once_the_network_is_timely(seed):
                dict(equivocate_to=tuple(rng.sample(ids, 2)), equivocate_omit=tuple(rng.sample(ids, 1))),
                dict(skip=("commit", "reply")), dict(skip=("output", "ranking", "prepare", "commit", "view_change",
                                                           "new_view", "reply", "pre_prepare"))]
+    if broadcast:
+        options.append(dict(omit=tuple(m for m in ids if m not in liars)[:f]))
     behaviors = {m: byz(m, **rng.choice(options)) for m in liars}
-    net = Net(f=f, behaviors=behaviors, leader=rng.choice(ids),
+    net = Net(f=f, behaviors=behaviors, leader=rng.choice(ids), broadcast=broadcast,
               delay=lambda kind, s, r: rng.randint(1, 20_000)).run(until=60_000_000)
     honest = [m for m in ids if m not in liars]
     assert all(net.members[m].decided for m in honest), {m: net.members[m].evidence() for m in honest}

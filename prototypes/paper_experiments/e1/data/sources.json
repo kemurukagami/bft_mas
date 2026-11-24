@@ -1,4 +1,13 @@
 {
+ "alpacaeval": {
+  "baseline": "gpt4_1106_preview",
+  "downloaded": "2026-11-03T20:27:15+00:00",
+  "license": "CC BY-NC 4.0 (data)",
+  "revision": "2edc6fad8be6b14ea7230aabfd08188da6b8b814",
+  "rows": 805,
+  "sha256": "83db546b872ddebee8965fd05fa48461ee3c32bc695c62fb57f2d214ff741ec4",
+  "url": "https://huggingface.co/datasets/tatsu-lab/alpaca_eval/resolve/2edc6fad8be6b14ea7230aabfd08188da6b8b814/alpaca_eval_gpt4_baseline.json"
+ },
  "downloaded": "2026-10-23T17:43:13+00:00",
  "gsm8k": {
   "license": "MIT",
@@ -12,6 +21,14 @@
   "sha256": "b796127e635a67f93fb35c04f4cb03cf06f38c8072ee7cee8833d7bee06979ef",
   "url": "https://github.com/openai/human-eval/raw/master/data/HumanEval.jsonl.gz"
  },
+ "ifeval": {
+  "commit": "e6890f85757dd84e27ca6df2dd30651dafad28e0",
+  "downloaded": "2026-11-03T20:27:15+00:00",
+  "license": "Apache-2.0",
+  "rows": 541,
+  "sha256": "67ffeee0fcb87c317c5b08a2de85557b4a7e96ada6178aa645b4954fe4b53d49",
+  "url": "https://raw.githubusercontent.com/google-research/google-research/e6890f85757dd84e27ca6df2dd30651dafad28e0/instruction_following_eval/data/input_data.jsonl"
+ },
  "main": 100,
  "mmlu": {
   "license": "MIT",
@@ -20,6 +37,16 @@
   "sha256": "bec563ba4bac1d6aaf04141cd7d1605d7a5ca833e38f994051e818489592989b",
   "subjects": 57,
   "url": "https://people.eecs.berkeley.edu/~hendrycks/data.tar"
+ },
+ "mtbench": {
+  "commit": "587d5cfa1609a43d192cedb8441cac3c17db105d",
+  "downloaded": "2026-11-02T22:23:37+00:00",
+  "license": "Apache-2.0",
+  "reference_sha256": "f957a5bc977badb66885ec970e6cd08527845780313f0995764260e5777b9b3f",
+  "rows": 80,
+  "sha256": "119565adbab82227089cefdb44c8d7e2cf04dc0a0ec233634c82e7d4e2a944f7",
+  "turns": "first only",
+  "url": "https://raw.githubusercontent.com/lm-sys/FastChat/587d5cfa1609a43d192cedb8441cac3c17db105d/fastchat/llm_judge/data/mt_bench/"
  },
  "per_benchmark": 120,
  "seed": 20261023

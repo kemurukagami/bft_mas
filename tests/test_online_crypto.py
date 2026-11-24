@@ -6,9 +6,9 @@ import random
 import pytest
 
 from bft_mas.network.crypto import ENVELOPE, PROTOCOL, Ed25519Signer, PrivateKey, PublicKeys, public_key, verify
-from bft_mas.simulation.rank_pbft import valid_ranking
+from bft_mas.protocols.bft import valid_ranking
 
-from test_rank_pbft import Net, byz
+from test_bft_protocol import Net, byz
 
 
 def keyring(f=1):
@@ -84,7 +84,7 @@ def test_an_equivocating_primary_is_exposed_on_ed25519():
 
 @pytest.mark.parametrize("seed", range(12))
 def test_honest_members_never_decide_different_bundles_on_ed25519(seed):
-    """A sample of `test_rank_pbft`'s random schedules, with real signatures."""
+    """A sample of `test_bft_protocol`'s random schedules, with real signatures."""
     rng = random.Random(1000 + seed)
     f = 1 if seed % 3 else 2
     ids = [f"a{i}" for i in range(1, 3 * f + 2)]

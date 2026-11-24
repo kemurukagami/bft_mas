@@ -21,8 +21,8 @@ PBFT prices used until 2026-10-26, is a superseded option kept only to reproduce
 experiment records. A first step of
 milestone 4, the networked runtime (DESIGN.md §9.9, DEC-93), runs a batch with real
 processes: `bft-mas node` per agent and `bft-mas orchestrate`, exchanging Ed25519-signed
-messages over TCP; BFT committees run the same `rank_pbft.Member` code and, under
-`protocols-net-v1`, CFT committees the same `propose_amend_rate.Member`; direct committees,
+messages over TCP; BFT committees run the same `bft.Member` code (or `bft_rank_broadcast.Member`) and, under
+`protocols-net-v1`, CFT committees the same `cft.Member`; direct committees,
 and CFT committees under the other backends, report to a central collector at the
 orchestrator. It has no encryption, no durable state, no retransmission, and no model
 adapter (nodes compute the workloads). The rest of milestones 3–5 (durable recovery, real
@@ -195,7 +195,7 @@ Milestone 2 simulator (`simulate`; README "Simulation" is the contract):
   `inputs`, `simulation` settings and fault script). Resolves every task's executor
   and result policy and checks each payload against its `input_digest` before
   planning. With `agreement_backend` `rank-pbft-sim-v1` it requires the `rank_pbft`
-  time limits, and with `protocols-sim-v1` also the `propose_amend_rate` settings (check
+  time limits (with an optional `broadcast` record), and with `protocols-sim-v1` also the `propose_amend_rate` settings (check
   and ranking durations, four time limits); it also parses `byzantine` faults, protocol message selectors (with an
   optional receiving member `to`), and partition links between members or to
   `client:<task_id>`. Records are in `simulation/records.py`.
@@ -211,7 +211,7 @@ Milestone 2 simulator (`simulate`; README "Simulation" is the contract):
   `attempt_id`, the dispatch `recheck` (eligibility rules at an explicit `now`),
   `SlotLedger` (all-or-none holds within `available_slots`), and `charge`
   (`fixed-dispatch-v1`: exact cost at dispatch, never refunded).
-- **`simulation/rank_pbft.py`** — `rank-pbft-sim-v1`, the BFT protocol of DESIGN.md §9.7:
+- **`protocols/bft.py`** — `rank-pbft-sim-v1`, the BFT protocol of DESIGN.md §9.7:
   one state machine per member (`Member`: outputs to every member, a ranking run, ranking
   to the primary, a bundle under the primary's signed header, PBFT prepare/commit, the
   rule, replies, view change with proofs), the validity checks of every signed record,
@@ -219,16 +219,25 @@ Milestone 2 simulator (`simulate`; README "Simulation" is the contract):
   input and return actions; it reads no clock, draws nothing random, and does not import
   the engine. Signatures are keyed hashes per member (`Keys`/`Signer`): only a member's
   own signer signs as it. Members that lie are the same machine with a `Byzantine`
-  behavior. `tests/test_rank_pbft.py` drives it on its own small network.
-- **`simulation/propose_amend_rate.py`** — the CFT protocol of DESIGN.md §9.8 for
+  behavior. `tests/test_bft_protocol.py` drives it on its own small network. The protocols live in
+  `protocols/` (DEC-152): the simulator and the networked runtime both run them.
+- **`protocols/bft_rank_broadcast.py`** — the same BFT protocol with every ranking sent to every
+  member (DEC-153; DESIGN.md §9.7): a subclass of `bft.Member` through three hooks (`_send_ranking`,
+  `_take_proposal`, `_new_view_ok`). Members forward rankings straight from their ranker to the
+  primary; one ranking deadline from each member's start; a bundle of fewer than `n` rankings is
+  checked only at the deadline and must hold every ranker held a margin before it, else a view
+  change. Selected by the optional `rank_pbft.broadcast` record (`ranking_deadline_ms`,
+  `ranking_margin_ms`) under either BFT backend, in the simulator and on nodes; the planner does
+  not price its extra messages (a known gap). `tests/test_bft_rank_broadcast.py`.
+- **`protocols/cft.py`** — the CFT protocol of DESIGN.md §9.8 for
   `protocols-sim-v1` and `protocols-net-v1`: one state machine per member (`Member`: the
   leader's run and ballot, followers' checks and verdicts, versions to every member, the
   amendment round's rankings and `weighted_rank`, the store with `f + 1` acknowledgements,
   the reply and the decided notice, time limits and takeover by the next leader), and the
   client's `AnswerCollector` (the first answer). Its model calls (`run`, `check`, `rank`)
-  are actions the engine or the node carries out. Same rules as `rank_pbft.py`: no clock, no
+  are actions the engine or the node carries out. Same rules as `bft.py`: no clock, no
   randomness, no engine import. Members do not lie, so records carry no signatures.
-  `tests/test_propose_amend_rate.py` drives it on its own small network.
+  `tests/test_cft_protocol.py` drives it on its own small network.
 - **`simulation/collector.py`** — `central-sim-v1`: counts votes for identical outputs
   (by digest) from distinct members (direct 1, CFT `f+1`, BFT `2f+1`); fails as soon as
   no output can reach the threshold; commits the output that reaches it, attributed to
@@ -298,8 +307,8 @@ Networked runtime (`network/`; README "Networked runtime" is the contract, DESIG
   `--check-ms`). Where a model adapter goes.
 - **`network/node.py`** — one agent: requests and cancels only from the orchestrator, checks
   each request (member, payload digest, workload, backend, committee, issue/stop window with
-  5 s skew), hosts a `rank_pbft.Member` per BFT attempt with its Ed25519 signer and a
-  `propose_amend_rate.Member` per CFT attempt under `protocols-net-v1`, runs the adapter off
+  5 s skew), hosts a `bft.Member` per BFT attempt with its Ed25519 signer and a
+  `cft.Member` per CFT attempt under `protocols-net-v1`, runs the adapter off
   the loop, maps the member's actions to sends, timers, runs, checks, rankings, completions.
   Keeps early member messages (≤ 10,000, ≤ 1,000 per sender); forgets an attempt at its stop.
 - **`network/orchestrator.py`** — plans (SCIP via `bootstrap.orchestrate_batch`, loaded before
@@ -381,14 +390,17 @@ Key invariants to preserve:
   planner and simulator never import `network/`, and the simulator's results do not depend
   on `Member`'s `signer` or `on_ranked(order)` additions. Wrap any manual run of nodes in
   `timeout` and stop the nodes afterwards.
-- BFT protocol (`rank_pbft.py`): no code path signs as another member; honest members
-  never decide different bundles (checked on random schedules in `test_rank_pbft.py`);
+- BFT protocol (`bft.py`): no code path signs as another member; honest members
+  never decide different bundles (checked on random schedules in `test_bft_protocol.py`);
   a member that asked for a later view sends no prepare or commit in an earlier one;
   prepares carry the primary's signed header, and two such headers for one view are
-  proof against the primary, never against a sender.
-- CFT protocol (`propose_amend_rate.py`): members do not lie, and at most `f` crash. The
+  proof against the primary, never against a sender. The same holds for
+  `bft_rank_broadcast.py` (its random schedules run in `test_bft_protocol.py` too); its hooks in
+  `bft.Member` must leave `bft.py`'s behavior unchanged, and inputs without `rank_pbft.broadcast`
+  keep their identities.
+- CFT protocol (`cft.py`): members do not lie, and at most `f` crash. The
   client never receives two different answers and members never decide differently
-  (checked on random schedules in `test_propose_amend_rate.py`); an answer goes to the
+  (checked on random schedules in `test_cft_protocol.py`); an answer goes to the
   client only once `f + 1` members hold it; a new leader takes over only when `f + 1`
   members have asked, itself among them, and stores an answer already stored if any member
   holds one; the leader stores only a version whose text it holds.
@@ -468,6 +480,10 @@ Do not add another top-level document; extend one of these.
   user's older version and is not built. `_framework.bib` holds every work the paper cites
   that its first version did not (DEC-79): add new citations there, and never put a cited key
   in two `.bib` files (BibTeX reports it as an error). The other `.bib` files are the user's.
+  `vldb/` holds the first draft in the PVLDB Vol. 20 template (DEC-159): its own `main.tex` and
+  `sec_*.tex`, the template's `acmart.cls` v2.19, `pvldb.sty` and `.bst` (never edit those), the
+  `.bib` files read from the parent folder, and its own flow panels (`flow_*.tex`, generated by
+  `python3 gen_flows.py . vldb --tight` in the paper folder, DEC-160); body at most 12 pages.
   `slides/` holds a Beamer deck that presents the paper (DEC-82): `progress.tex`, and
   `progress_notes.tex` for the same deck with speaker notes; its flow panels are generated by
   `python3 gen_flows.py . slides` in the paper folder. Keep its numbers in line with the paper.

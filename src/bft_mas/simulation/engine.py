@@ -3,7 +3,7 @@
 Times are integer microseconds after the planning snapshot's `planning_time`. The orchestrator
 and each task's collector are trusted; workers and every result message they send are not.
 With the `rank-pbft-sim-v1` backend, BFT committees instead run the protocol of DESIGN.md
-section 9.7 among themselves (`rank_pbft.Member`), and the task's client accepts f+1 equal
+section 9.7 among themselves (`bft.Member`), and the task's client accepts f+1 equal
 replies; the orchestrator only dispatches, cancels, and releases slots (DECISIONS DEC-56, DEC-69).
 """
 
@@ -20,8 +20,8 @@ from bft_mas.runtime import (
 )
 from bft_mas.simulation.collector import Collector
 from bft_mas.simulation.latency import Sampler
-from bft_mas.simulation import propose_amend_rate as par
-from bft_mas.simulation.rank_pbft import Context, Keys, Member, ReplyCollector, primaries
+from bft_mas.protocols import bft_rank_broadcast, cft as par
+from bft_mas.protocols.bft import Context, Keys, Member, ReplyCollector, primaries
 from bft_mas.simulation.records import (
     PROTOCOL_TYPES, Byzantine, Cancel, Crash, Inject, MessageFault, Partition, RawResult, ResultOverride, Silent,
     SimulationInput,
@@ -137,6 +137,11 @@ class Engine:
         timing = settings and {"output_wait": settings.output_wait_ms * 1000,
                                "ranking_wait": settings.ranking_wait_ms * 1000,
                                "view_timeout": settings.view_timeout_ms * 1000}
+        member_class = Member
+        if settings and settings.broadcast:            # rankings to every member (DEC-153)
+            member_class = bft_rank_broadcast.Member
+            timing.update(ranking_deadline=settings.broadcast.ranking_deadline_ms * 1000,
+                          ranking_margin=settings.broadcast.ranking_margin_ms * 1000)
         cft_settings = sim.propose_amend_rate
         self.check_us = cft_settings.check_ms * 1000 if cft_settings else 0
         self.cft_ranking_us = cft_settings.ranking_ms * 1000 if cft_settings else 0
@@ -169,7 +174,7 @@ class Engine:
                               primaries(c.members, c.leader), c.f, policy)
                 keys = Keys(attempts[c.task_id], c.members)
                 judge = self._judge(task)
-                members = {m: Member(ctx, m, keys, timing, judge, byzantine.get((c.task_id, m))) for m in c.members}
+                members = {m: member_class(ctx, m, keys, timing, judge, byzantine.get((c.task_id, m))) for m in c.members}
                 self.runs[c.task_id] = TaskRun(c, attempts[c.task_id], deadline, boundary, ReplyCollector(ctx, keys), 0,
                                                state, backend=backend, members=members, ctx=ctx, kind="bft")
             else:

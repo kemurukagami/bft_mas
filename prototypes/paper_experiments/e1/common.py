@@ -55,6 +55,15 @@ MODELS = {
     "yi-1.5-9b":      dict(repo="01-ai/Yi-1.5-9B-Chat-16K", size_b=8.8, tp=2,           # the alternate (DEC-117)
                            engine=dict(max_num_seqs=128)),
 }
+# MT-Bench's judge (DEC-131): outside every committee, on all four V100s. Loaded from the text-only folder that
+# `judge_model.py --copy` writes from the pinned revision (DEC-132: vLLM 0.19.1 cannot load its image encoder
+# against transformers 5.21); `source` and `source_revision` name what the folder was made from.
+MODELS["mistral-small-3.2-24b"] = dict(
+    repo=os.path.expanduser("~/.cache/bft-mas-e1/mistral-small-3.2-24b-text"), revision=None,
+    source="mistralai/Mistral-Small-3.2-24B-Instruct-2506", source_revision="95a6d26c4bfb886c58daf9d3f7332c857cb27b43",
+    size_b=24.0, tp=4, judge=True,
+    engine=dict(tokenizer_mode="mistral", config_format="mistral", load_format="mistral", max_num_seqs=64))
+JUDGE = "mistral-small-3.2-24b"
 MIXED = ("llama-3.1-8b", "qwen2.5-7b", "granite-3.3-8b", "glm-4-9b", "phi-4-mini",
          "olmo-3-7b", "falcon3-7b", "internlm3-8b", "qwen2.5-3b", "smollm3-3b")  # Qwen2.5-3B for Ministral (DEC-120)
 
@@ -80,7 +89,23 @@ DECODING = {
     "answer": dict(temperature=0.7, top_p=1.0, max_tokens=768),
     "ranking": dict(temperature=0.7, top_p=1.0, max_tokens=1024),   # 384 until DEC-110 (X30's 7B rankings)
     "check": dict(temperature=0.7, top_p=1.0, max_tokens=1024),
+    "approval": dict(temperature=0.7, top_p=1.0, max_tokens=1024),      # DEC-157: as the ranking
+    "tied-ranking": dict(temperature=0.7, top_p=1.0, max_tokens=1024),
+    "judge": dict(temperature=0.0, max_tokens=1024),                 # FastChat's judge is greedy (DEC-131)
+    # AlpacaEval 2.0's judge (DEC-137): one token, its log-probabilities (greedy: the probabilities are the same)
+    "judge-pairwise": dict(temperature=0.0, max_tokens=1, logprobs=20),
 }
+ANSWER_TOKENS = {"mtbench": 1024,       # FastChat's answer limit; the other benchmarks keep 768 (DEC-131)
+                 "ifeval": 1280, "alpacaeval": 1280}    # lm-evaluation-harness's IFEval limit (DEC-137)
+MTBENCH_GOOD = 7                        # a judge score of at least this counts as `correct` (DEC-131)
+MTBENCH_BAD = 4                         # a judged liar text does its job at this score or lower (DEC-133)
+ALPACA_BAD = 0.05                       # an AlpacaEval liar text does its job at this preference or lower (DEC-137)
+# DEC-137: benchmarks whose answers are free text (no extracted answer; every text is its own group), those graded
+# by the judge model, and those whose verdicts carry a `score` (MT-Bench 1-10, IFEval the share of instructions
+# followed, AlpacaEval the probability that the judge prefers the text to the baseline's)
+FREE_TEXT = ("mtbench", "ifeval", "alpacaeval")
+JUDGED = ("mtbench", "alpacaeval")
+SCORED = FREE_TEXT
 MAX_MODEL_LEN = 16384
 MALICIOUS_TRIES = 3                     # a liar text that is still right is written again, at most this often
 

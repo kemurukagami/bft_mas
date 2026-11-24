@@ -8,7 +8,7 @@ import random
 
 import pytest
 
-from bft_mas.simulation.propose_amend_rate import AnswerCollector, Context, Member, leaders, weighted_rank
+from bft_mas.protocols.cft import AnswerCollector, Context, Member, leaders, weighted_rank
 from bft_mas.workloads import RESULT_POLICIES, canonical_bytes, digest
 
 POLICY = RESULT_POLICIES["exact-output-v1"]

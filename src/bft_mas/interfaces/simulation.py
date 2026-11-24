@@ -13,7 +13,8 @@ from bft_mas.interfaces.scenario import array, boolean, integer, mode, parse_sce
 from bft_mas.runtime import AGREEMENT_BACKEND, BACKENDS, PROTOCOLS_BACKEND, RANK_PBFT_BACKEND
 from bft_mas.simulation.records import (
     CLAIMABLE, MESSAGE_TYPES, PROTOCOL_TYPES, Byzantine, Cancel, Crash, Distribution, ExecutionOverride, Inject,
-    LatencyModel, LinkOverride, MessageFault, NodeProfile, Partition, ProposeAmendRateSettings, RankPbftSettings, RawResult, ResultOverride,
+    LatencyModel, LinkOverride, MessageFault, NodeProfile, Partition, ProposeAmendRateSettings, RankBroadcast, RankPbftSettings,
+    RawResult, ResultOverride,
     Selector, Silent, SimulationInput,
 )
 from bft_mas.workloads import EXECUTORS, RESULT_POLICIES, digest
@@ -332,6 +333,20 @@ def byzantine_behavior(value, path, agent_id, agents) -> Byzantine:
     return _byzantine(value, path, "behavior", "*", agent_id, agents)
 
 
+def rank_broadcast(raw: dict, path: str) -> RankBroadcast | None:
+    """The optional `broadcast` record of the `rank_pbft` settings (DECISIONS DEC-153): BFT committees then run
+    `protocols/bft_rank_broadcast.py`. Shared with the networked runtime's batches."""
+    if "broadcast" not in raw:
+        return None
+    fields = ("ranking_deadline_ms", "ranking_margin_ms")
+    b = record(raw["broadcast"], f"{path}.broadcast", fields)
+    deadline = integer(b["ranking_deadline_ms"], f"{path}.broadcast.ranking_deadline_ms", 1)
+    margin = integer(b["ranking_margin_ms"], f"{path}.broadcast.ranking_margin_ms")
+    if margin >= deadline:
+        raise InputError(f"{path}.broadcast.ranking_margin_ms", "expected integer below ranking_deadline_ms")
+    return RankBroadcast(deadline, margin)
+
+
 def parse_simulation(data) -> SimulationInput:
     if isinstance(data, dict) and "simulation_schema_version" in data:
         if integer(data["simulation_schema_version"], "simulation_schema_version") != 1:
@@ -355,11 +370,11 @@ def parse_simulation(data) -> SimulationInput:
     if backend in (RANK_PBFT_BACKEND, PROTOCOLS_BACKEND):
         if "rank_pbft" not in sim:
             raise InputError("simulation", f"missing fields: rank_pbft (required by {backend})")
-        raw = record(sim["rank_pbft"], "simulation.rank_pbft", RANK_PBFT_FIELDS)
+        raw = record(sim["rank_pbft"], "simulation.rank_pbft", RANK_PBFT_FIELDS, ("broadcast",))
         values = {name: integer(raw[name], f"simulation.rank_pbft.{name}") for name in RANK_PBFT_FIELDS}
         if values["view_timeout_ms"] < 1:
             raise InputError("simulation.rank_pbft.view_timeout_ms", "expected integer >= 1")
-        rank_pbft = RankPbftSettings(**values)
+        rank_pbft = RankPbftSettings(**values, broadcast=rank_broadcast(raw, "simulation.rank_pbft"))
     elif "rank_pbft" in sim:
         raise InputError("simulation.rank_pbft",
                          f"only used with agreement_backend {RANK_PBFT_BACKEND} or {PROTOCOLS_BACKEND}")

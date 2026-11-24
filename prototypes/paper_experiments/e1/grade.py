@@ -8,6 +8,14 @@ see it.
 
 - MMLU: the letter after the last "Answer:"; GSM8K: the first number after the last "Answer:",
   compared exactly with the reference (a missing answer is wrong).
+- MT-Bench (DEC-131): the judge model's score of the text (the `judge` round, which must run first; a text
+  without a stored judgment is left ungraded for a later run): `score` 1 to 10, `correct` if at least
+  `MTBENCH_GOOD` (7); a judgment that cannot be read, even on its retry, is `score` None and wrong.
+- IFEval (DEC-137): Google's checker (`ifeval_check.py`): `correct` if every instruction is followed, strict
+  (IFEval's prompt-level strict accuracy); `score` the share of the prompt's instructions followed, strict; `strict`
+  and `loose` the result of each instruction. The text is only read.
+- AlpacaEval 2.0 (DEC-137): the judge's stored judgment against the baseline output: `score` the probability that it
+  prefers the text, `correct` if above 0.5; unreadable (neither identifier among the log-probabilities): None, wrong.
 - HumanEval: the task's prompt, then the reply's first code block (a complete function replaces the
   prompt's stub; a bare body continues it), then the task's tests and `check(entry_point)`. Right if it
   exits cleanly within 10 s.
@@ -26,8 +34,8 @@ import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
-from common import DEFAULT_RUN, append_jsonl, text_digest
-from jobs import Run
+from common import DEFAULT_RUN, JUDGED, MTBENCH_GOOD, append_jsonl, text_digest
+from jobs import Run, judge_id, judge_value
 from prompts import gsm8k_number, mmlu_letter, program
 
 TIMEOUT_S = 10
@@ -94,6 +102,18 @@ def humaneval_source(p: dict, text: str) -> str:
     return f"{program(p, text)}\n\n{p['test']}\n\ncheck({p['entry_point']})\n"
 
 
+def judged(run: Run, p: dict, text: str):
+    """MT-Bench's or AlpacaEval's verdict from the stored judgment, or None while it is missing."""
+    call = run.judgment(judge_id(p["pid"], text))
+    if call is None:
+        return None
+    score = judge_value(call)
+    good = (score is not None and score > 0.5) if p["benchmark"] == "alpacaeval" else \
+        (score is not None and score >= MTBENCH_GOOD)
+    return dict(pid=p["pid"], digest=text_digest(text), benchmark=p["benchmark"], extracted=None, score=score,
+                correct=good, detail="" if score is not None else "judge unreadable")
+
+
 def grade(p: dict, text: str, sandbox: str) -> dict:
     out = dict(pid=p["pid"], digest=text_digest(text), benchmark=p["benchmark"])
     if p["benchmark"] == "mmlu":
@@ -102,6 +122,11 @@ def grade(p: dict, text: str, sandbox: str) -> dict:
     if p["benchmark"] == "gsm8k":
         number = gsm8k_number(text)
         return dict(out, extracted=number, correct=number == p["reference"], detail="" if number else "no answer")
+    if p["benchmark"] == "ifeval":
+        from ifeval_check import follows
+        got = follows(p, text)
+        return dict(out, extracted=None, correct=all(got["strict"]), score=round(sum(got["strict"]) / len(got["strict"]), 4),
+                    strict=got["strict"], loose=got["loose"], detail="")
     code, err = run_sandboxed(humaneval_source(p, text), sandbox)
     detail = "passed" if code == 0 else "timeout" if code is None else f"failed: {err}"
     return dict(out, extracted=None, correct=code == 0, detail=detail)
@@ -114,18 +139,28 @@ def main():
     ap.add_argument("--workers", type=int, default=8)
     args = ap.parse_args()
     run = Run(args.run)
-    todo, seen = [], set(run.verdicts)
+    todo, seen, judged_now, unjudged = [], set(run.verdicts), [], 0
     for pid, text in run.texts_to_grade():
         key = (pid, text_digest(text))
         if key not in seen:
             seen.add(key)
+            if run.problems[pid]["benchmark"] in JUDGED:
+                v = judged(run, run.problems[pid], text)
+                if v is None:
+                    unjudged += 1
+                else:
+                    judged_now.append(v)
+                continue
             todo.append((run.problems[pid], text))
     if any(p["benchmark"] == "humaneval" for p, _ in todo):
         check_sandbox(args.sandbox)
+    rest = [pt for pt in todo if pt[0]["benchmark"] != "ifeval"]          # IFEval's checker is not thread-safe
     with ThreadPoolExecutor(args.workers) as pool:
-        verdicts = list(pool.map(lambda pt: grade(pt[0], pt[1], args.sandbox), todo))
+        verdicts = list(pool.map(lambda pt: grade(pt[0], pt[1], args.sandbox), rest))
+    verdicts += [grade(p, text, args.sandbox) for p, text in todo if p["benchmark"] == "ifeval"] + judged_now
     append_jsonl(f"{args.run}/verdicts.jsonl", verdicts)
-    print(f"graded {len(verdicts)} new texts ({sum(v['correct'] for v in verdicts)} right)")
+    print(f"graded {len(verdicts)} new texts ({sum(v['correct'] for v in verdicts)} right)"
+          + (f"; {unjudged} texts wait for the judge" if unjudged else ""))
 
 
 if __name__ == "__main__":

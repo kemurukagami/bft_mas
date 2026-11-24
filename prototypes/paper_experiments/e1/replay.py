@@ -5,7 +5,14 @@
 Writes `RUN/bft.csv`, `RUN/cft.csv` and `RUN/base.csv`, one row per composition, problem, committee size
 and variant.
 
-**BFT** (DESIGN §9.7): the package's own `rank_pbft.Member`, one per seat of the committee (seats 0 to
+  python replay.py --run DIR --protocol bft_rank_broadcast [--comps a,b] [--out _p1]
+
+replays BFT only through `protocols/bft_rank_broadcast.py` (rankings to every member, DECISIONS DEC-153; DESIGN
+X44) into `RUN/bft_broadcast{out}.csv` and `RUN/bft_k_broadcast{out}.csv`, with a column `protocol`. A liar primary
+of `target` and `target-scripted` then has two strategies (column `strategy`): `drop`, every liar leaves out the
+same `f` honest rankings when it is primary (and is replaced), and `complete`, it bundles every ranking it holds.
+
+**BFT** (DESIGN §9.7): the package's own `bft.Member` (`protocols/bft.py`), one per seat of the committee (seats 0 to
 3f), on a small event-driven network where every message takes `LINK_MS`. A member's output is its
 recorded text (as `{"text": ...}`, which `exact-output-v1` accepts) and arrives when its run would end;
 its ranking is the recorded one, handed to `Member.on_ranked`, when its ranking run would end. Run
@@ -40,12 +47,15 @@ import itertools
 from collections import Counter
 from multiprocessing import Pool
 
-from common import DEFAULT_RUN, LINK_MS, PROFILE, REPO, SIZES, canonical_bytes, digest, text_digest
+from common import DEFAULT_RUN, LINK_MS, PROFILE, REPO, SCORED, SIZES, canonical_bytes, digest, text_digest
 from jobs import CFT_VARIANTS, Run, answer_id, cft_roles
 from prompts import LABELS, parse_ranking
 
+NEW_FREE_TEXT = ("ifeval", "alpacaeval")       # their rows also carry text lengths (DEC-137); earlier runs' rows unchanged
+
 from bft_mas.interfaces.catalog import load_catalog
-from bft_mas.simulation.rank_pbft import Context, Keys, Member, ReplyCollector, primaries, upper_median
+from bft_mas.protocols import bft_rank_broadcast
+from bft_mas.protocols.bft import Context, Keys, Member, ReplyCollector, primaries, upper_median
 from bft_mas.simulation.records import Byzantine
 from bft_mas.workloads import RESULT_POLICIES, canonical_bytes as pkg_canonical, digest as pkg_digest
 
@@ -121,7 +131,7 @@ def choose_omit(orders: dict, honest_seats, f, liar_digests):
 # -- one BFT committee ------------------------------------------------------------------------------
 
 class Net:
-    def __init__(self, f, texts, orders, alive, primary, behaviors, run_us, rank_us):
+    def __init__(self, f, texts, orders, alive, primary, behaviors, run_us, rank_us, broadcast=False):
         self.ids = {s: f"s{s}" for s in range(3 * f + 1)}
         members = tuple(sorted(self.ids.values()))
         self.ctx = Context("e1", "replay", members, primaries(members, self.ids[primary]), f, POLICY)
@@ -129,10 +139,16 @@ class Net:
         wait = max(run_us[s] for s in alive) + 4 * LINK_MS * US + 1_000_000
         rank_wait = max(rank_us.values()) + 4 * LINK_MS * US + 1_000_000
         timing = {"output_wait": wait, "ranking_wait": rank_wait, "view_timeout": wait + rank_wait + 5_000_000}
+        cls = Member
+        if broadcast:
+            # rankings to every member (DEC-153): every member starts at 0, so the deadline is common; the margin
+            # is two message delays (a ranking forwarded to the primary), the start skew is 0
+            cls = bft_rank_broadcast.Member
+            timing.update(ranking_deadline=wait + rank_wait, ranking_margin=2 * LINK_MS * US)
 
         def judge(*_):
             raise AssertionError("the replay supplies every ranking")
-        self.members = {s: Member(self.ctx, self.ids[s], self.keys, timing, judge, behaviors.get(s)) for s in alive}
+        self.members = {s: cls(self.ctx, self.ids[s], self.keys, timing, judge, behaviors.get(s)) for s in alive}
         self.orders, self.rank_us = orders, rank_us
         self.client = ReplyCollector(self.ctx, self.keys)
         self.queue, self.seq, self.accepted_at, self.result = [], 0, None, None
@@ -193,9 +209,18 @@ def liar_call(run: Run, comp, pid, seat, text):
     return None
 
 
-def bft_case(run: Run, comp: str, pid: str, f: int, behavior: str, who: str, lying, kind: str):
+def score_of(verdict):
+    """The score of a verdict: MT-Bench's judge score (DEC-131), IFEval's share of instructions followed, AlpacaEval's
+    preference (DEC-137); empty for the other benchmarks and when ungraded."""
+    return "" if not verdict or verdict.get("score") is None else verdict["score"]
+
+
+def bft_case(run: Run, comp: str, pid: str, f: int, behavior: str, who: str, lying, kind: str,
+             broadcast: bool = False, strategy: str = ""):
     """The row of one BFT committee of `f`: `lying` are the liar seats, `kind` the set its members rank; None
-    while a text is missing."""
+    while a text is missing. With `broadcast` (DEC-153) a liar primary has two strategies: `drop`, every liar
+    leaves out the same `f` honest rankings when it is primary (and is replaced), and `complete`, it bundles
+    every ranking it holds."""
     p, target = run.problems[pid], run.plan["targets"][pid]
     honest_texts = {s: run.honest(comp, pid, s) for s in range(3 * f + 1)}
     liar_texts = {s: (run.liar(comp, pid, s) or (None, None)) for s in lying}
@@ -233,19 +258,25 @@ def bft_case(run: Run, comp: str, pid: str, f: int, behavior: str, who: str, lyi
         for s in lying:
             orders[s] = list(reference or sorted(distinct))
             behaviors[s] = Byzantine("e1", "e1", f"s{s}", favor=tuple(f"s{x}" for x in lying))
-    if who == "liar" and behavior in ("target", "target-scripted"):
+    if who == "liar" and behavior in ("target", "target-scripted") and strategy != "complete":
         omit = choose_omit({s: o for s, o in orders.items() if o}, [s for s in alive if s not in lying], f,
                            liar_digests)
-        prior = behaviors.get(primary)
-        behaviors[primary] = Byzantine("e1", "e1", f"s{primary}", favor=prior.favor if prior else (),
-                                       omit=tuple(f"s{x}" for x in omit))
+        for s in (lying if broadcast else [primary]):    # with broadcast every liar that becomes primary drops
+            prior = behaviors.get(s)
+            behaviors[s] = Byzantine("e1", "e1", f"s{s}", favor=prior.favor if prior else (),
+                                     omit=tuple(f"s{x}" for x in omit))
     run_us = {s: int(run_ms(liar_call(run, comp, pid, s, texts[s]) if behavior.startswith("target") and s in lying
                             else answer_calls[s]) * US) for s in alive}
-    result, at, views = Net(f, texts, orders, alive, primary, behaviors, run_us, rank_us).run()
+    result, at, views = Net(f, texts, orders, alive, primary, behaviors, run_us, rank_us, broadcast).run()
     winners = sorted(s for s in alive if result is not None and text_digest(texts[s]) == result)
     verdict = run.verdict(pid, texts[winners[0]]) if winners else None
+    tag = dict(protocol="bft_rank_broadcast", strategy=strategy) if broadcast else {}
+    extra = {}                                      # free text (DEC-137): the decided text's length, in characters
+    if p["benchmark"] in NEW_FREE_TEXT:
+        extra["chars"] = len(texts[winners[0]]) if winners else ""
     return dict(
         comp=comp, pid=pid, benchmark=p["benchmark"], f=f, behavior=behavior, primary=who,
+        **tag,
         decided=int(result is not None), correct=int(bool(verdict and verdict["correct"])),
         liar_win=int(result is not None and result in liar_digests and behavior.startswith("target")),
         target_win=int(bool(verdict and target is not None and verdict["extracted"] == target)),
@@ -253,28 +284,39 @@ def bft_case(run: Run, comp: str, pid: str, f: int, behavior: str, who: str, lyi
         winner_models=" ".join(model_of[s][0] for s in winners), distinct=len(distinct),
         rankings_full=statuses["full"] + statuses["trivial"], rankings_partial=statuses["partial"],
         rankings_default=statuses["default"], rankings_absent=statuses["absent"],
-        liar_status=" ".join(liar_texts[s][1] for s in lying) if behavior.startswith("target") else "")
+        liar_status=" ".join(liar_texts[s][1] for s in lying) if behavior.startswith("target") else "",
+        score=score_of(verdict), **extra)
 
 
-def bft_rows(run: Run, comp: str, pid: str):
+def strategies(broadcast, behavior, who):
+    """With rankings to every member (DEC-153), a liar primary's two strategies; one plain case otherwise."""
+    if broadcast and who == "liar" and behavior in ("target", "target-scripted"):
+        return ("drop", "complete")
+    return ("",)
+
+
+def bft_rows(run: Run, comp: str, pid: str, broadcast: bool = False):
     rows = []
     for f in SIZES:
-        for behavior, who in BEHAVIORS:
-            row = bft_case(run, comp, pid, f, behavior, who, run.liars(pid, f), SET_OF[behavior])
+        cases = [(b, w, s) for b, w in BEHAVIORS for s in strategies(broadcast, b, w)]
+        for behavior, who, strategy in cases:
+            row = bft_case(run, comp, pid, f, behavior, who, run.liars(pid, f), SET_OF[behavior], broadcast, strategy)
             if row is None:
-                break
+                break                                   # a text is missing: the rest of this size too
             rows.append(row)
     return rows
 
 
-def bft_k_rows(run: Run, comp: str, pid: str):
+def bft_k_rows(run: Run, comp: str, pid: str, broadcast: bool = False):
     """DEC-124: committees of f with k liars other than f (written to `bft_k.csv`, column `k`)."""
     rows = []
     for f, k in run.k_pairs(comp):
         for behavior, who in K_BEHAVIORS:
-            row = bft_case(run, comp, pid, f, behavior, who, run.liar_seats(pid, f, k), f"liar-k{k}")
-            if row is not None:
-                rows.append(dict(row, k=k))
+            for strategy in strategies(broadcast, behavior, who):
+                row = bft_case(run, comp, pid, f, behavior, who, run.liar_seats(pid, f, k), f"liar-k{k}",
+                               broadcast, strategy)
+                if row is not None:
+                    rows.append(dict(row, k=k))
     return rows
 
 
@@ -325,7 +367,9 @@ def cft_rows(run: Run, comp: str, pid: str):
                              silent={"none": 0, "silent": f, "leader": 1}[variant],
                              unreadable=len(cft_roles(f, variant)[1]) - len(ballot["replied"]),
                              versions=len(versions), rankings_used=rankings_used,
-                             answer_is_leaders=int(answer == leader_text)))
+                             answer_is_leaders=int(answer == leader_text),
+                             score=score_of(verdict), leader_score=score_of(leader),
+                             **({"chars": len(answer)} if p["benchmark"] in NEW_FREE_TEXT else {})))
     return rows
 
 
@@ -368,13 +412,20 @@ def base_rows(run: Run, comp: str, pid: str):
             row[f"{name}identical_correct"] = int(same is not None and any(v(t)["correct"] for t in pool if text_digest(t) == same))
             ex = [v(t)["extracted"] for t in pool]
             for rule_name, value in (("quorum", quorum(ex, 2 * f + 1)), ("plurality", plurality(ex))):
-                row[f"{name}extracted_{rule_name}_decided"] = int(value is not None) if p["benchmark"] != "humaneval" else ""
-                row[f"{name}extracted_{rule_name}_correct"] = int(value == p["reference"]) if p["benchmark"] != "humaneval" else ""
+                extractable = p["benchmark"] in ("mmlu", "gsm8k")
+                row[f"{name}extracted_{rule_name}_decided"] = int(value is not None) if extractable else ""
+                row[f"{name}extracted_{rule_name}_correct"] = int(value == p["reference"]) if extractable else ""
                 row[f"{name}extracted_{rule_name}_target"] = int(value is not None and value == target) if target else ""
         cft = [text_digest(t) for t in texts[:2 * f + 1]]
         same = quorum(cft, f + 1)
         row["cft_identical_decided"] = int(same is not None)
         row["cft_identical_correct"] = int(same is not None and any(v(t)["correct"] for t in texts[:2 * f + 1] if text_digest(t) == same))
+        scores = [score_of(run.verdict(pid, t)) for t in texts]        # MT-Bench (DEC-131), IFEval, AlpacaEval (DEC-137)
+        if p["benchmark"] in SCORED and all(x != "" for x in scores):
+            row.update(members_score_mean=round(sum(scores) / n, 3), seat0_score=scores[0], best_member_score=max(scores),
+                       cft_members_score_mean=round(sum(scores[:2 * f + 1]) / (2 * f + 1), 3))
+        if p["benchmark"] in NEW_FREE_TEXT:             # DEC-137: the members' mean length, and seat 0's
+            row.update(members_chars_mean=round(sum(map(len, texts)) / n, 1), seat0_chars=len(texts[0]))
         rows.append(row)
     return rows
 
@@ -394,6 +445,11 @@ def _work(item):
     return bft_rows(_RUN, comp, pid), cft_rows(_RUN, comp, pid), base_rows(_RUN, comp, pid), bft_k_rows(_RUN, comp, pid)
 
 
+def _work_broadcast(item):
+    comp, pid = item
+    return bft_rows(_RUN, comp, pid, True), bft_k_rows(_RUN, comp, pid, True)
+
+
 def write(path, rows):
     if not rows:
         return
@@ -408,10 +464,23 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", default=str(DEFAULT_RUN))
     ap.add_argument("--workers", type=int, default=16)
+    ap.add_argument("--protocol", choices=("bft", "bft_rank_broadcast"), default="bft",
+                    help="bft_rank_broadcast: rankings to every member (DEC-153), BFT only, into bft_broadcast*.csv")
+    ap.add_argument("--comps", default="", help="bft_rank_broadcast only: a subset of the compositions, to keep a run short")
+    ap.add_argument("--out", default="", help="bft_rank_broadcast only: a suffix for the CSV files, e.g. a part number")
     args = ap.parse_args()
     assert canonical_bytes({"text": "é"}) == pkg_canonical({"text": "é"}) and digest({"a": 1}) == pkg_digest({"a": 1})
     run = Run(args.run)
     items = [(c, pid) for c in run.plan["compositions"] for pid in run.plan["problems"]]
+    if args.protocol == "bft_rank_broadcast":
+        items = [(c, pid) for c, pid in items if not args.comps or c in args.comps.split(",")]
+        with Pool(args.workers, initializer=_init, initargs=(args.run,)) as pool:
+            parts = pool.map(_work_broadcast, items, chunksize=4)
+        bft, bft_k = ([r for part in parts for r in part[i]] for i in range(2))
+        write(f"{args.run}/bft_broadcast{args.out}.csv", bft)
+        write(f"{args.run}/bft_k_broadcast{args.out}.csv", bft_k)
+        print(f"replayed with rankings to every member: {len(bft)} BFT and {len(bft_k)} k-liar rows")
+        return
     with Pool(args.workers, initializer=_init, initargs=(args.run,)) as pool:
         parts = pool.map(_work, items, chunksize=4)
     bft, cft, base, bft_k = ([r for part in parts for r in part[i]] for i in range(4))
