@@ -62,11 +62,13 @@ library only.
 | `staged_start.py` | Members started when a CFT committee starts `f+1` and adds one at a time, against starting all `2f+1`; and how often a match forms with one commit threshold or two when members have crashed. Enumerates every outcome for independent members. | X20 |
 | `byzantine_match.py` | How often a committee with one or two malicious members finds a match, by committee size, with and without a trusted collector; and the worst case for a wrong answer. | X21 |
 | `median_rule.py` | Where a candidate's median place can fall when up to `f` rankings are liars' and members rank their own output first; a sum of places for comparison; the lift and close-split examples of DESIGN §9.7. | X22 |
+| `proof_checks.py` | The PVLDB draft's Theorem 2 by enumeration up to `f = 3`, the bound over non-author places, and the Borda examples run through `bft.rule` (it imports `bft_mas`). | X58 |
 
 ```bash
 timeout 300 conda run -n bft-mas python prototypes/agreement/staged_start.py
 timeout 300 conda run -n bft-mas python prototypes/agreement/byzantine_match.py
 timeout 300 conda run -n bft-mas python prototypes/agreement/median_rule.py
+timeout 300 conda run -n bft-mas python prototypes/agreement/proof_checks.py
 ```
 
 ## `simulation_experiments/`
@@ -115,7 +117,7 @@ that setup is enough (DEC-90). It gives no results.
 | `e3_summary.py RESULTS` | Prints the numbers recorded in DESIGN.md §7, X25 (and X28 on `results/avg`) | X25, X28 |
 | `e3_growth.py RESULTS.csv` | X25's extended run: the slope of log time on log agents per task share, with 95% intervals, for 100–2,000, 100–500 and 500–2,000 agents; medians by size; stages by size; times by width. Standard library only | X25 |
 | `plot.py RESULTS FIGURES [e2] [e3] [x23] [x24]` | Draws `fig_e2_plans` (E2), `fig_e3_scaling` and `fig_e3_baselines` (E3), and the first versions' `fig_e2_cost` (X23) and `fig_e3_time` (X24), from the CSV files | X26, X25, X23, X24 |
-| `e1/` | E1 (DEC-96): the harness for agreement on real models' outputs. `data.py` draws the problems (`e1/data/`); `plan.py` the seats, liars and targets; `jobs.py` every call of the rounds (answers, BFT rankings, CFT checks, CFT rankings; MT-Bench's judge) from the plan and the stored calls; `infer.py` runs one model's pending calls of a round with vLLM (V100 machines) or the stub (`stub.py`), resumably, within a time budget; `grade.py` grades in a sandbox; `replay.py` runs the BFT protocol (`bft.Member`; with `--protocol bft_rank_broadcast` the variant with rankings to every member, into `bft_broadcast*.csv`, which `compare_broadcast.py` compares, DEC-154, X44) and the CFT rule on the recorded calls; `summary.py` prints the measures; `selfcheck.py` runs it all with the stub; `v100.sh` sets up and runs the V100 machines. Offline analyses of the recorded calls: `why_primary.py` (why a liar primary hurts) `behavior_vote.py` (vote baselines for HumanEval, programs grouped by behavior in `grade.py`'s sandbox) and `rule_compare.py` (12 decision rules for the rankings, under every bundle a liar primary can choose). `ballot_rules.py` (DEC-157): approval voting and the median with ties, on the ballots of the `approvals` and `tied-rankings` rounds, which `jobs.py` makes only for a plan with `ballots: true` (`plan.py --ballots`). `run_ballots.sh RUN` runs both rounds for the ten models of a mixed run and then `ballot_rules.py` (DEC-158; `queue_ballots.sh` starts the MMLU/HumanEval one after the GSM8K one); `mixed_rules_xlsx.py` adds the results as '(ballot)' rows of the Mixed sheets (X45). MT-Bench (DEC-131): `data.py --mtbench` adds its 80 questions, a fifth round `judge` scores the free-text answers with an outside judge model, `judge_model.py` makes the judge a text-only model (DEC-132), `mtbench_summary.py` prints the scores, `run_mtbench.sh` runs it all. For judged MT-Bench liars (DEC-133), `fork_run.py` copies an MT-Bench run without its liar texts, `plan.py --mtbench-liars judged` turns them on, and `run_mtbench_liars.sh` writes them (judged after each pass, up to three tries) and ranks the liar sets. IFEval and AlpacaEval 2.0 (DEC-137): `data.py --ifeval-alpaca` adds 120 problems of each; `ifeval_check.py` grades IFEval with Google's checker (copied into `e1/ifeval/`, its packages in `e1/ifeval/lib/`); the judge compares AlpacaEval texts with GPT-4 Turbo's baseline outputs from its log-probabilities; `mtbench_summary.py` prints the scores of all three free-text benchmarks; `run_ifeval_alpaca.sh` runs it all; `alpaca_why.py` and `ranker_agreement.py` analyze why AlpacaEval scores low (DEC-138). `liar_example.py` writes out one committee where a liar primary wins by what it leaves out of the bundle (DEC-142; `e1/examples/`). `export_xlsx.py` writes the spreadsheet. Results: DESIGN X30–X39 | E1, X30–X35, X39 |
+| `e1/` | E1 (DEC-96): the harness for agreement on real models' outputs. `data.py` draws the problems (`e1/data/`); `plan.py` the seats, liars and targets; `jobs.py` every call of the rounds (answers, BFT rankings, CFT checks, CFT rankings; MT-Bench's judge) from the plan and the stored calls; `infer.py` runs one model's pending calls of a round with vLLM (V100 machines) or the stub (`stub.py`), resumably, within a time budget; `grade.py` grades in a sandbox; `replay.py` runs the BFT protocol (`bft.Member`; with `--protocol bft_rank_broadcast` the variant with rankings to every member, into `bft_broadcast*.csv`, which `compare_broadcast.py` compares, DEC-154, X44) and the CFT rule on the recorded calls; `summary.py` prints the measures; `selfcheck.py` runs it all with the stub; `v100.sh` sets up and runs the V100 machines. Offline analyses of the recorded calls: `why_primary.py` (why a liar primary hurts) `behavior_vote.py` (vote baselines for HumanEval, programs grouped by behavior in `grade.py`'s sandbox) and `rule_compare.py` (12 decision rules for the rankings, under every bundle a liar primary can choose). `ballot_rules.py` (DEC-157): approval voting and the median with ties, on the ballots of the `approvals` and `tied-rankings` rounds, which `jobs.py` makes only for a plan with `ballots: true` (`plan.py --ballots`). `run_ballots.sh RUN` runs both rounds for the ten models of a mixed run and then `ballot_rules.py` (DEC-158; `queue_ballots.sh` starts the MMLU/HumanEval one after the GSM8K one); `mixed_rules_xlsx.py` adds the results as '(ballot)' rows of the Mixed sheets (X45). MT-Bench (DEC-131): `data.py --mtbench` adds its 80 questions, a fifth round `judge` scores the free-text answers with an outside judge model, `judge_model.py` makes the judge a text-only model (DEC-132), `mtbench_summary.py` prints the scores, `run_mtbench.sh` runs it all. For judged MT-Bench liars (DEC-133), `fork_run.py` copies an MT-Bench run without its liar texts, `plan.py --mtbench-liars judged` turns them on, and `run_mtbench_liars.sh` writes them (judged after each pass, up to three tries) and ranks the liar sets. IFEval and AlpacaEval 2.0 (DEC-137): `data.py --ifeval-alpaca` adds 120 problems of each; `ifeval_check.py` grades IFEval with Google's checker (copied into `e1/ifeval/`, its packages in `e1/ifeval/lib/`); the judge compares AlpacaEval texts with GPT-4 Turbo's baseline outputs from its log-probabilities; `mtbench_summary.py` prints the scores of all three free-text benchmarks; `run_ifeval_alpaca.sh` runs it all; `alpaca_why.py` and `ranker_agreement.py` analyze why AlpacaEval scores low (DEC-138). `liar_example.py` writes out one committee where a liar primary wins by what it leaves out of the bundle (DEC-142; `e1/examples/`). Multi-agent debate under attack as a baseline (DEC-178 to DEC-181): `debate.py` with `run_debate.sh` and `run_debate_all.sh`; `debate_compare.py` (DEC-198) sets the mixed committee's debate runs beside the protocol on the same committees, a workbook and three figures in `e1/debate_compare/`. `trust_compare.py` (DEC-205) gives the same committees' methods with and without a trusted party: plurality, debate and one LLM judge, trusted or a member drawn at random, one member alone, the identical-output quorum, and the protocol (the paper's Table 2). `export_xlsx.py` writes the spreadsheet. Results: DESIGN X30–X39 | E1, X30–X35, X39 |
 | `analysis.py e2 SEED F ...` / `analysis.py e3 AGENTS,F,TIGHT,SEED ...` | Why: each method's cost split into compute and messages, the planner's greedy plan against SCIP's, a worked example task; how much tasks' cheapest committees collide, ties, and the solver's time split between proving the optimum and the tie-break (it wraps `_break_ties` in memory only) | X23, X24 |
 
 ```bash
@@ -302,3 +304,48 @@ among LLM outputs (F). It sends no contact address to OpenAlex.
 ```bash
 timeout 300 conda run -n bft-mas python prototypes/literature/lit_review_r2.py /tmp/r2
 ```
+
+## `two_phase_bft/`
+
+X46 (DESIGN.md §7; DECISIONS DEC-161, DEC-162): the two-phase BFT protocol that was built and
+reverted, and the attacks on it. `two_phase.patch` applies to `b8590b6` (`src/` and `tests/`).
+The scripts take the root of a source tree, so that the same attack runs on both protocols.
+
+| Script | What |
+| --- | --- |
+| `scripted.py TWO` | One lying primary, `n = 4`, 200 seeds, three rules for the view change (two-phase trees only) |
+| `random_schedules.py TREE RUNS F` | Randomized liars, votes and delays |
+| `broadcast.py TREE` | The attacks on the variant with rankings to every member |
+| `view_change_rules.py` | Whether any rule of the first view change can be safe (no tree) |
+| `local_decisions.py TREE` | Members that decide from the rankings they hold, without agreement (three-phase tree) |
+
+```bash
+mkdir /tmp/two /tmp/three
+git archive b8590b6 src tests examples pyproject.toml | tee >(tar -x -C /tmp/two) | tar -x -C /tmp/three
+(cd /tmp/two && git init -q . && git apply "$OLDPWD/prototypes/two_phase_bft/two_phase.patch")
+timeout 290 conda run -n bft-mas python -I prototypes/two_phase_bft/random_schedules.py /tmp/two 3000 1
+timeout 290 conda run -n bft-mas python -I prototypes/two_phase_bft/random_schedules.py /tmp/three 3000 1
+```
+
+## `distributed_bft/`
+
+DECISIONS DEC-163: one BFT task at `f = 1` with each member on its own machine. The members' answers and rankings are
+E1's recorded ones (seats 0–3, honest set); the messages, signatures, digests, checks and the aggregation rule are the
+package's `Node`, `Orchestrator` and `bft.Member`, unchanged. Run on five machines on one
+subnet (2026-11-29; X47); the parties' records and the workbook are in `results/`.
+
+| Script | What |
+| --- | --- |
+| `export.py` | `problems.json` from an E1 run (on the machine with its logs) |
+| `pack.sh` | One archive for the other machines |
+| `register.py NAME HOST PORT` | A party's key (kept on its machine) and its registration line |
+| `make_deployment.py parties.csv` | `deployment.json` from the five lines; agents in ID order are the seats, the first is the primary |
+| `node.py AGENT` | A member, until SIGINT; writes `out/AGENT.json` |
+| `orchestrate.py --runs N` | The client: N single-task runs, each checked against the rule on the recorded rankings |
+| `export_xlsx.py OUT` | The records in `results/` as one workbook (needs `xlsxwriter`) |
+| `report.py DIR` | Puts the five records together: decisions, messages and bytes, clock offsets, phases, processing by operation |
+
+Member machines need `cryptography` and `geographiclib`; the orchestrator also needs `pyscipopt`. With faults, a bundle
+of three rankings may rightly decide otherwise than the four recorded ones, so `matches_rule` is a check of fault-free
+runs. The timing hooks add about 2 ms to a 23 ms loopback run. Broadcast's ranking checks are partly unhooked
+(`bft_rank_broadcast` imports them by name) and appear under "protocol logic".

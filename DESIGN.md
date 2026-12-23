@@ -4,7 +4,7 @@ Status, 2026-10-26: milestones 1 (the planner) and 2 (the simulator) are impleme
 a first step of milestone 4, the networked runtime (§9.9), is implemented; both chosen
 agreement protocols (§9.7, §9.8) run in the simulator and over the network, and the
 planner prices them, in their average case by default (§2, DEC-102); the rest of
-milestones 3–5 is planned. Package version 0.3.0; 1,839 tests pass.
+milestones 3–5 is planned. Package version 0.3.0; 1,920 tests pass.
 Source of the requirements: `09232026.pptx`, slides 5–11.
 
 This document explains how the system works and why. The other documents:
@@ -869,6 +869,9 @@ protocols' fault-free path. X27 measured the protocols themselves in the simulat
 | X43 | If the BFT protocol runs 3f + 1 times, each member primary once, and a vote over the 3f + 1 decisions decides, does the liar-primary loss go away (E1's recorded rankings, every committee, nine rules)? | No. With a plurality the rotation gains 3–11 points over a liar primary and stays below one honest primary's random bundle and below one run with a primary drawn at random; the honest runs split their votes while the f liar runs vote together. A majority of the 3f + 1 is worse than a liar primary. Only `vote-only` gains (ten-model GSM8K 79.6 against 66.8 and 72.1) |
 | X44 | Does the BFT protocol with rankings to every member (`bft_rank_broadcast.py`; a bundle accepted only if it holds every ranking received in time, DEC-153) stop a liar primary from lowering accuracy on E1? | Yes, on E1's timely replay: a liar primary that leaves out honest rankings is refused by every honest member and replaced after one view change (2.1–2.2 s later), and one that bundles everything decides what an honest primary decides. Right % at f = 3, pooled over the eleven compositions, liar primary under `bft.py` → under `bft_rank_broadcast.py`: GSM8K scripted liars 31 → 69%, red-team 50 → 79%; MMLU 15 → 37% and 27 → 50%; HumanEval 51 → 62% and 57 → 67%, each equal to the honest-primary row. All other committees decide as under `bft.py`. The same on free text (IFEval, AlpacaEval, MT-Bench): every liar-primary committee decides what the honest primary decides, e.g. AlpacaEval scripted at f = 3 8 → 21% right, MT-Bench 64 → 77%; there the liars' text still wins 55–68% at f = 3, from the honest rankers. First run on the worktree branch `protocol_v2` as its X33 (2026-10-31); replayed again through the module on 2026-11-12, identical in all 145,200 rows | `e1/replay.py --protocol bft_rank_broadcast`, `e1/compare_broadcast.py`; DECISIONS DEC-153, DEC-154 |
 | X45 | Do approval ballots or rankings with ties (DEC-157, separate model calls) decide better than the strict rankings' median on the mixed committee? | Approval resists liars better but decides less; ties do not help. Mixed committee, GSM8K, MMLU, HumanEval (not free text, DEC-158), mean over f = 1, 2, 3, approval vs strict median. Liar win %, red-team liars, liar primary's bundle: GSM8K 24.7 vs 38.7, MMLU 44.0 vs 67.0, HumanEval 24.0 vs 52.0; scripted liars 45.7 vs 60.3, 61.3 vs 84.3, 28.0 vs 70.7. Right % rises less, because approval leaves 6–34% of committees undecided (counted wrong), always from a tie at the top, almost never from no answer at f + 1: liar primary, red-team, 42.7 vs 56.0, 35.3 vs 31.3, 52.7 vs 57.7; no liars 86.3 vs 91.0, 71.7 vs 68.0, 77.7 vs 77.7. Honest ballots approve broadly: 6.8 of about 7 candidates on GSM8K (58% approve every candidate), 5.1 on MMLU and HumanEval (22%); precision 92% and 75%. Median with ties (competition places 1, 1, 3, 4) is within a few points of the strict median for right %, and lets liars win more often against scripted liars (all rankings: GSM8K 24.7 vs 11.3%, HumanEval 50.0 vs 36.7%): honest tied rankings tie everything in 35% (GSM8K) and 7% (MMLU, HumanEval) of ballots, and tie a right with a wrong text in 22–35%, which leaves the liars' first places to decide; mid-rank places do no better. The strict median recomputed from the same rows equals the rule comparison's median in every cell. 2026-11-16, 25,200 ballots (26,341 calls with retries) on gwhiz1 | `e1/ballot_rules.py`, `e1/run_ballots.sh`, `e1/mixed_rules_xlsx.py` (the '(ballot)' rows of the Mixed sheets); DECISIONS DEC-157, DEC-158 |
+| X46 | Can the BFT protocol drop the prepare step (members commit to the primary's proposal at once and decide on `2f + 1` commits; DEC-161)? | No, at `n = 3f + 1`: one lying primary within `f` makes honest members decide different bundles. Randomized liars and delays: 307 of 3,000 runs at `f = 1` (136 with different results) and 23 of 800 at `f = 2`, against 0 and 0 with three phases. No rule for the new primary of the first view change separates the two histories at `n = 7` or `10`; at `f = 1` one does if it leaves out the exposed primary's report. Rankings to every member do not help (90 of 200 scripted runs). Details below. |
+| X47 | How does the BFT protocol run across machines (one task, `f = 1`, each member on its own machine, replayed answers and rankings; DEC-163)? | On five machines on one subnet (2026-11-29), 99 base runs and 20 with rankings to every member: all decided in view 0, every decision matched the rule on the recorded rankings, no handler errors, 39 and 54 messages between members (47 and 62 with the client, as counted). Dispatch to acceptance: median 36.1 ms (base), 33.3 ms (broadcast, same 20 problems as base's first 20; the difference is not significant, p = 0.12). Processing per member 20–33 ms a run, two thirds of it signatures (checks 0.45–0.70 ms each on the members, 0.30 on the orchestrator's machine); the rule, the digests and output validation are about 4–5% together. Each member waits for all `n` outputs before ranking, and the primary for all `n` rankings before proposing (until their time limits), so the slowest machine sets the pace: a2's output was the last at a1 in 90 of 99 runs, its ranking in 91. Not measured: faults, regional delay, `f > 1`. The orchestrator's clock was 51 s behind three members' and 38 s behind the fourth's. At the harness's default 20 s deadline a member would refuse such requests as `EXPIRED` (shown on one machine with a faked clock), so the runs used 120 s. `prototypes/distributed_bft/`, results in its `results/` | `prototypes/distributed_bft/results/`, DECISIONS DEC-163 |
+| X58 | Do the PVLDB draft's proof arguments hold: Theorem 2 (bounded influence), the bound over places given by honest members other than the author, and the draft's Borda example under its own rule that authors rank their own output first? (A calculation, 2026-12-16, DEC-190.) | Theorem 2 holds for `f ≤ 3`, every `k` from `2f + 1` to `3f + 1`, places 1–5, and fails at `k = 2f`. The non-author bound holds with the upper median from `k = 2f + 2` for `f ≤ 3` (X22 went to `f = 2`), with one honest author; a counting proof covers every `f`. X22's and the draft's Borda example ignores own-first: five honest members ranking X first all wrote X, so there are three candidates and the sum elects X, 11 to 12 (Y wins 12 to 19 only with seven). Examples that fit own-first: at `n = 7`, four honest members wrote X and one W (sums: Y 13, X 14; upper median X); at `n = 10`, seven wrote X (Y 17, X 19); at `n = 7`, a bundle of five chosen by a lying primary (Y 8, X 13). With all `2f + 1` honest rankings and `f ≤ 2` the sum cannot lose an X that every honest ranking puts first. `prototypes/agreement/proof_checks.py` |
 
 **Bounded search against the exact optimum** (small batches: six agents, one to three
 tasks; X13, X17, X18).
@@ -2391,10 +2394,45 @@ strategies):
   broadcast files once both sets are in a run folder (the plain protocol's liar-primary rows then read 69% at f = 3 in
   place of 50%). `compare_broadcast.py` takes exactly `bft.csv` and its parts.
 
+**Two-phase BFT** (X46, DECISIONS DEC-161, DEC-162; `prototypes/two_phase_bft/`, 2026-11-28, no model calls). DEC-161's
+two-phase protocol, kept there as `two_phase.patch` against `b8590b6`: the primary sends its bundle, every member that
+finds it valid commits to every member with the primary's header, and `2f + 1` commits decide; a member's view change
+carries the bundle it committed to with whatever commits it holds. Liars sign only as themselves, at most `f` of them.
+
+- **The failure** (`f = 1`, P the lying primary). P sends bundle A to members 1 and 2 and B to 3, and its commit for A
+  to 1 only. 1 holds three commits and decides A; its messages to the others are then slow. The view change hears 2 (A),
+  3 (B) and P, which says B. In another history, the same reports come after 1 received B and decided B. So whatever the
+  new primary proposes is wrong in one of the two. With three phases 1 cannot decide unless 2 is prepared, and 2's
+  certificate is then among any three reports.
+- **Scripted, 200 seeds** (`scripted.py`; P sends two bundles / P sends one and reports a second, secret one): honest
+  members split in 86 / 86 runs as built (30 / 30 with different results), 200 / 200 when only `2f + 1` locks are carried
+  (the draft's text then; 93 / 93), and 86 / 0 when the certificate with the most commits wins.
+- **Randomized** (`random_schedules.py`): split in 307 of 3,000 runs at `f = 1` (136 different results) and 23 of 800 at
+  `f = 2` (9); the three-phase code of `b8590b6` under the same liars and delays in 0 and 0.
+- **Any rule** (`view_change_rules.py`): every vote of the honest members, every set of `n − f` reports and every lie
+  about one's vote, for the first view change after an equivocating primary. With the primary's report counted, some
+  reports fit both decisions at `n = 4`, `7`, `9` (`f = 2`) and `10`; without it none at `n = 4` and `n = 9`, 120 of 192
+  at `n = 7` and 4,032 of 4,608 at `n = 10`, as the `5f − 1` bound of §9.7 says. Later views were not enumerated.
+- **Rankings to every member** (`broadcast.py`, 200 seeds): split in 90 runs (41 different results) when P signs two
+  rankings of its own, so that both bundles hold all `n` rankers and nobody refuses, and in 86 (30) when P reports a
+  secret bundle without 3's ranking, which the check does not see because the bundle is carried. 0 and 0 with three
+  phases. In all 41 and 30 runs each result could collect the client's `f + 1` equal replies.
+- **No agreement at all** (`local_decisions.py`; each honest member applies the rule to every honest ranking and what the
+  liars sent it; 300 random profiles, own output first and the rest at random): liars can get `f + 1` replies for two
+  results in 249 at `n = 4` and 296 at `n = 7`, and can keep any result from `f + 1` in 170 and 279. With a fixed tie
+  order 216 and 287, and 124 and 269; with identical honest rankings 0. Real rankings are more alike, so these are high.
+- **What two phases would still give.** One honest client that keeps its first `f + 1` equal replies gets one result that
+  an honest member computed from a valid bundle. Members may disagree, and a client can hold `f + 1` replies for each of
+  two results.
+- **Why the tests of DEC-161 missed it.** The random schedules of `test_bft_protocol.py` have no liar that votes for both
+  bundles; `test_a_vote_shown_to_one_member_does_not_split_the_others` and
+  `test_a_decision_hidden_from_the_view_change_is_carried` (§8) do. Of their 80 cases, 59 fail when the prepare quorum is
+  removed and 40 when certificates are not carried.
+
 ## 8. Tests
 
-`conda run -n bft-mas python -m pytest -q` runs 1,839 cases in about 70 seconds. Many are
-parametrized variants of one function. Verified 2026-11-12 with Python 3.13,
+`conda run -n bft-mas python -m pytest -q` runs 1,920 cases in about 75 seconds (verified 2026-12-13, after DEC-173). Many are
+parametrized variants of one function. Verified 2026-11-28 with Python 3.13,
 PySCIPOpt 6.1.0 (SCIP 10.0.1), numpy 2.5.3, GeographicLib 2.1, cryptography 50.0.2, and
 pytest 9.0.2.
 
@@ -2412,7 +2450,7 @@ pytest 9.0.2.
 | `test_collector.py` | 23 | The collector's vote rules |
 | `test_simulation.py` | 68 | Runs: every fault kind, deadline and stop boundaries, the dispatch gate, charges, holds, identities; committees whose members write differently |
 | `test_latency.py` | 33 | The sampler's shapes; replication summaries against binomial predictions |
-| `test_bft_protocol.py` | 439 | The BFT protocol's state machine on a small network the tests control: the rule (upper median, candidates, tie-break, authors that sign two outputs), the message counts of the normal case, silent, crashed, and equivocating primaries, forged prepares, a carried prepared bundle; 150 runs with random delays, losses, and up to `f` liars in which no two honest members decide differently, and 60 timely runs in which every honest member decides; the bound of that property (X31): an equivocating primary and one accomplice, `f + 1` liars, split two honest members of an `f = 1` committee over a slow link, which the primary alone cannot |
+| `test_bft_protocol.py` | 519 | The BFT protocol's state machine on a small network the tests control: the rule (upper median, candidates, tie-break, authors that sign two outputs), the message counts of the normal case, silent, crashed, and equivocating primaries, forged prepares, a carried prepared bundle; 150 runs with random delays, losses, and up to `f` liars in which no two honest members decide differently, and 60 timely runs in which every honest member decides; the bound of that property (X31): an equivocating primary and one accomplice, `f + 1` liars, split two honest members of an `f = 1` committee over a slow link, which the primary alone cannot |
 | `test_bft_rank_broadcast.py` | 21 | The BFT protocol with rankings to every member (§9.7, DEC-153): the normal case and its message counts, the same decision time as `bft.py`, a primary that leaves out honest rankings replaced (`f = 1, 2`, two in a row), a ranking kept from the primary forwarded, different rankings to different members, a silent member, a ranking inside the margin, the settings, the simulator, and real nodes over TCP |
 | `test_rank_pbft_sim.py` | 17 | The protocol in the simulator: the example's timeline and message counts, faulty primaries, liars of each scripted kind, protocol message faults and partitions, cancellation, more liars than `f`, and that other modes keep the central collector |
 | `test_online_crypto.py` | 19 | Ed25519 keys and signatures: the two prefixes, invalid keys and signatures, the verification cache; the protocol's state machine on real signatures (normal case, a silent and an equivocating primary, 12 random schedules with liars) |
@@ -3782,10 +3820,16 @@ ranking, and one PBFT instance agrees on the rankings. Members do not debate.
   candidate it does not list is placed after all the candidates it lists. A candidate's
   score is the upper median of its `k` places, the
   `(⌊k/2⌋ + 1)`-th best; the best score wins. Ties go to the smallest hash of the
-  decided bundle's digest joined with the candidate's digest. Under an honest primary
-  the bundle holds honest rankings that no liar has seen before the decision, so no
-  liar can predict or shape the tie-break; the smallest digest alone would let a member
-  that lies, having seen the others' outputs, shape its own to win ties. (Until DEC-67
+  bundle's *tie basis* joined with the candidate's digest. The tie basis is the digest
+  of the bundle's ranking orders: each ranking's list of output digests, the lists
+  sorted (DEC-173; until then the decided bundle's digest, signatures included). Under
+  an honest primary the bundle holds honest rankings that no liar has seen before the
+  decision, so no liar can predict or shape the tie-break; the smallest digest alone
+  would let a member that lies, having seen the others' outputs, shape its own to win
+  ties. Leaving out signatures, ranker IDs and the task makes the same rankings break a
+  tie the same way under any keys, so the simulator and the networked runtime decide
+  the same text (before DEC-173, 14–28 of X54's 90 committees decided a different text
+  on the network than in E1's simulation). (Until DEC-67
   the rule was the lower median, with ties by a random order in the dispatch.)
 - **Why steps 8 and 9.** Checking the bundle catches a primary that breaks the rules.
   It does not catch a primary that sends two *different valid* bundles to different
@@ -3816,7 +3860,8 @@ ranking, and one PBFT instance agrees on the rankings. Members do not debate.
   signed proposals as proof that it lies, and then waits for the reports of everyone
   else. With `n = 3f + 1` that is enough only at `f = 1`; for `f ≥ 2` their general
   bound `n = 3f + 2t − 1` allows a decision after the prepare step only while at most
-  `t = 1` member is faulty or slow, with step 9 as the fallback. The other ways to drop
+  `t = 1` member is faulty or slow, with step 9 as the fallback. A protocol without it was
+  built and reverted (DEC-161, DEC-162): honest members split (X46). The other ways to drop
   it give up a guarantee: no change of primary (a lying primary makes the task expire),
   or a fixed bound on message delay (two honest members may decide differently when a
   message is late).

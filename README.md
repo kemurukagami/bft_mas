@@ -727,8 +727,10 @@ takes no part in the agreement.
    to the client. Candidates are the outputs listed in at least `f + 1` rankings. Each
    ranking is cut down to the candidates, and a candidate it does not list is placed
    last. A candidate's score is the upper median of its places, the lowest score wins,
-   and ties go to the smallest SHA-256 of the bundle's digest joined with the
-   candidate's digest. Outputs from a member that signed two different outputs are left
+   and ties go to the smallest SHA-256 of the bundle's tie basis joined with the
+   candidate's digest. The tie basis is the digest of the bundle's ranking orders (each
+   ranking's list of output digests, the lists sorted), without signatures, ranker IDs or
+   the task, so the same rankings decide the same way in the simulator and on the network. Outputs from a member that signed two different outputs are left
    out.
 6. If view `v`'s timer (`view_timeout_ms × 2^v`, started when the member sends its
    ranking) ends first, or a member holds proof that the primary signed two bundles for

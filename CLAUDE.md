@@ -492,6 +492,10 @@ Do not add another top-level document; extend one of these.
   E3 (DEC-89), before both were redesigned (DEC-94, DEC-95; X25, X26); its numbers come from DESIGN §7
   (X23, X24), and it reads the figures from
   `prototypes/paper_experiments/figures/`, so it builds only inside the repository.
+  `overview.tex` goes with the mentor report `Multi_Agent_Framework/PAPER_OVERVIEW.md` (DEC-189), and its
+  script is the separate `overview_script.md`, one section per slide (DEC-190); its numbers come from the PVLDB
+  draft in `vldb/` with the proposed rewrites (`sec_*_proposed.tex`) and the debate runs, its proof slides
+  from `prototypes/agreement/proof_checks.py`, and it shares the flow panels.
 - `PAPER_CHANGES.md` at the root is the user's requested record of every edit to the paper
   since its first version, as of 2026-10-18 (DEC-78). It is a generated record, not a fifth
   document: do not maintain it or extend it.

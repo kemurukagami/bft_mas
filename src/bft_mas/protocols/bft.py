@@ -7,7 +7,7 @@ Every member runs the task, sends its signed output to every other member, ranks
 holds (its own included), and sends its signed ranking to the primary. The primary proposes a
 bundle of at least 2f+1 signed rankings under a header it signs. PBFT's prepare and commit agree
 on the bundle, and every member computes the result from it by a fixed rule: the upper median of
-each candidate's places, ties by the hash of the bundle's digest and the candidate's. A member that
+each candidate's places, ties by the hash of the bundle's ranking orders and the candidate's. A member that
 decides replies to the client, which accepts f+1 equal replies. Prepares carry the primary's
 signed header, so two headers for one view prove that the primary lied; a primary that is silent,
 lies, or is too slow is replaced by PBFT's view change.
@@ -276,14 +276,23 @@ def upper_median(places: list[int]) -> int:
     return sorted(places)[len(places) // 2]
 
 
+def tie_basis(bundle: list) -> str:
+    """What the rule's ties are broken by (DEC-173): the digest of the bundle's ranking orders, each
+    ranking's list of output digests, the lists sorted. It leaves out signatures, ranker IDs and the
+    task, so the same rankings break a tie the same way under any keys, in the simulator and on the
+    network. Under an honest primary it still holds honest rankings that no liar sees before the
+    decision, which is why it is not the candidates' digests alone (DEC-67)."""
+    return digest(sorted([entry["digest"] for entry in ranking["order"]] for ranking in bundle))
+
+
 def rule(ctx: Context, bundle: list) -> dict:
     """The result of a valid bundle (DESIGN.md section 9.7, DEC-67).
 
     Authors that signed two different outputs are left out. Candidates are the outputs listed in at
     least f+1 rankings. Each ranking is restricted to the candidates; a candidate it does not list
     takes the place after its last. A candidate's score is the upper median of its places, the
-    lowest score wins, and ties go to the smallest hash of the bundle's digest joined with the
-    candidate's digest. `result` is None when there is no candidate.
+    lowest score wins, and ties go to the smallest hash of the bundle's tie basis (`tie_basis`) joined
+    with the candidate's digest. `result` is None when there is no candidate.
     """
     signed = defaultdict(set)                  # author -> digests it signed in the bundle
     for ranking in bundle:
@@ -303,14 +312,14 @@ def rule(ctx: Context, bundle: list) -> dict:
     listed = Counter(d for order in orders for d in order)
     candidates = sorted(d for d, count in listed.items() if count >= ctx.f + 1)
     restricted = [[x for x in order if x in candidates] for order in orders]
-    bundle_digest = digest(bundle)
+    bundle_digest, basis = digest(bundle), tie_basis(bundle)
     table = {}
     for d in candidates:
         places = [kept.index(d) + 1 if d in kept else len(kept) + 1 for kept in restricted]
         table[d] = {"places": places, "score": upper_median(places),
-                    "tie_key": sha256((bundle_digest + d).encode()).hexdigest(), "authors": sorted(authors[d])}
+                    "tie_key": sha256((basis + d).encode()).hexdigest(), "authors": sorted(authors[d])}
     result = min(candidates, key=lambda d: (table[d]["score"], table[d]["tie_key"]), default=None)
-    return {"bundle_digest": bundle_digest, "result": result, "excluded_authors": excluded, "candidates": table,
+    return {"bundle_digest": bundle_digest, "tie_basis": basis, "result": result, "excluded_authors": excluded, "candidates": table,
             "authors": table[result]["authors"] if result else []}
 
 

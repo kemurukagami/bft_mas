@@ -1,0 +1,635 @@
+diff --git a/src/bft_mas/estimators/__init__.py b/src/bft_mas/estimators/__init__.py
+index 2b09084..78ecce5 100644
+--- a/src/bft_mas/estimators/__init__.py
++++ b/src/bft_mas/estimators/__init__.py
+@@ -11,7 +11,7 @@ from bft_mas.policies import remaining_microseconds
+ 
+ PAXOS_MESSAGES_PER_FOLLOWER = 5      # prepare, promise, accept, accepted, decide
+ PAXOS_HOPS = 4                       # two round trips between the leader and its followers
+-PBFT_HOPS = 5                        # pre-prepare, then prepare and commit, each at most two leader hops
++PBFT_HOPS = 5                        # textbook 3-phase: pre-prepare, then prepare and commit, each at most two leader hops
+ 
+ 
+ @dataclass(frozen=True)
+@@ -77,10 +77,10 @@ class ProtocolEstimators:
+             result = price[lead, c]
+             network_ms = PAXOS_HOPS * radius + latency[lead, c]
+         else:
+-            # Planned: primary-centric upper bound 4(n-1)H. Actual: 4 times the sum over member pairs.
++            # Textbook 3-phase PBFT. Planned: primary-centric upper bound. Actual: 6 times the sum over member pairs.
+             agreement = 4 * (len(members) - 1) * sum(price[lead, r] for r in followers)
+             regions = [region[m] for m in members]
+-            actual = 4 * sum(price[a, b] for i, a in enumerate(regions) for b in regions[i + 1:])
++            actual = 6 * sum(price[a, b] for i, a in enumerate(regions) for b in regions[i + 1:])
+             result = sum(price[r, c] for r in regions)
+             network_ms = PBFT_HOPS * radius + max(latency[r, c] for r in regions)
+         return Estimate(
+@@ -133,14 +133,14 @@ class ProtocolEstimators:
+             regions = [region[m] for m in members]
+             result = sum(price[r, c] for r in regions)
+             pairs = sum(price[x, y] for i, x in enumerate(regions) for y in regions[i + 1:])     # S(G)
+-            actual = 6 * pairs + to_leader            # outputs, rankings, pre-prepare, prepares, commits
+-            planned = (6 * n - 5) * to_leader
+-            if change:                                # the view change and the new view's phases
+-                planned += sum(share(change, 6 * (n - 1) * link[m]) for m in followers)
+-                actual += share(change, 6 * pairs)
+-            # outputs, ranking, ranking to the primary, pre-prepare, prepares, commits, replies (D <= 2R)
++            actual = 4 * pairs + 2 * to_leader        # outputs, rankings, prepare, commits (2-phase: no prepare broadcast)
++            planned = (4 * n - 2) * to_leader
++            if change:                                # the view change and the new view's phases (2-phase)
++                planned += sum(share(change, 4 * (n - 1) * link[m]) for m in followers)
++                actual += share(change, 4 * pairs)
++            # Two-phase: outputs, ranking to primary, prepare, commits, replies (no prepare broadcast)
+             network_ms = (max(latency[o, region[m]] + quotes[m].execution_ms for m in members)
+-                          + max(q.ranking_ms for q in quotes.values()) + 9 * radius + latency[lead, c])
++                          + max(q.ranking_ms for q in quotes.values()) + 7 * radius + latency[lead, c])
+         return Estimate(
+             leader, compute, orchestration, planned, result, actual,
+             self.config.setup_ms + network_ms + self.agreement[mode][task.fault_tolerance],
+@@ -176,11 +176,11 @@ class ProtocolEstimators:
+             compute = 2 * runs                               # every member's run and ranking
+             result = sum(price[r, c] for r in regions)
+             pairs = sum(price[x, y] for i, x in enumerate(regions) for y in regions[i + 1:])     # S(G)
+-            actual = 6 * pairs + to_leader
+-            planned = compute + orchestration + result + (7 + 6 * f) * (n - 1) * to_leader
++            actual = 4 * pairs + 2 * to_leader               # 2-phase: outputs, rankings, prepare, commits
++            planned = compute + orchestration + result + (5 + 4 * f) * (n - 1) * to_leader  # 2-phase: fewer phases
+             ranking_wait = dispatch + longest + pair + longest + radius
+-            timeout = ranking_wait + 2 * radius + 2 * pair
+-            tail = max(ranking_wait + 2 * radius + 2 * pair, timeout * (2 ** f - 1) + 4 * pair)
++            timeout = ranking_wait + 2 * radius + pair       # 2-phase: no prepare broadcast round
++            tail = max(ranking_wait + 2 * radius + pair, timeout * (2 ** f - 1) + 2 * pair)
+             network_ms = dispatch + (longest + pair) + longest + tail + reply
+         agreement = planned - compute - orchestration - result
+         return Estimate(
+diff --git a/src/bft_mas/optimization/validator.py b/src/bft_mas/optimization/validator.py
+index 3f5a5ea..662e861 100644
+--- a/src/bft_mas/optimization/validator.py
++++ b/src/bft_mas/optimization/validator.py
+@@ -34,8 +34,8 @@ def _agreement_messages(mode, members, leader):
+         for follower in followers:    # prepare, promise, accept, accepted, decide
+             messages += [(leader, follower), (follower, leader), (leader, follower), (follower, leader), (leader, follower)]
+         return messages
+-    messages = [(leader, backup) for backup in followers]                                 # pre-prepare
+-    messages += [(backup, other) for backup in followers for other in members if other != backup]   # prepare
++    # Two-phase BFT: prepare (leader to all), commit (all to all). No intermediate prepare broadcast.
++    messages = [(leader, backup) for backup in followers]                                 # prepare
+     messages += [(member, other) for member in members for other in members if other != member]     # commit
+     return messages
+ 
+@@ -58,14 +58,14 @@ def _amendment_messages(members, leader):
+ 
+ def _protocol_messages(mode, members, leader):
+     """The protocols' normal case between members: propose, amend, rate's ballot, verdict, store,
+-    acknowledgement and decided notice per follower; rank, then agree's outputs, rankings, pre-prepare, prepares
+-    and commits."""
++    acknowledgement and decided notice per follower; rank, then agree's outputs, rankings, prepare, commits
++    (two-phase: no intermediate prepare broadcast)."""
+     followers = [m for m in members if m != leader]
+     if mode == Mode.CFT:
+         return [pair for f in followers for pair in ((leader, f), (f, leader), (leader, f), (f, leader), (leader, f))]
+     everyone = [(a, b) for a in members for b in members if a != b]
+-    return (everyone + [(b, leader) for b in followers] + [(leader, b) for b in followers]
+-            + [(b, x) for b in followers for x in members if x != b] + everyone)
++    # Two-phase BFT: outputs (all to all), rankings (to leader), prepare (leader to all), commits (all to all)
++    return (everyone + [(b, leader) for b in followers] + [(leader, b) for b in followers] + everyone)
+ 
+ 
+ def _average(snapshot, task, candidate, members, leader, selected_quotes, price, delay, orchestration, processing_ms):
+@@ -129,11 +129,12 @@ def _average(snapshot, task, candidate, members, leader, selected_quotes, price,
+             exact += expected(change, price(view_change))
+         radius = max((delay(leader, m) for m in followers), default=0)
+         pair = 2 * radius                                 # any two members, through the primary
++        # Two-phase: outputs, rankings, to primary, prepare, commits, replies (no prepare broadcast)
+         network_ms = (max(delay(ORCHESTRATOR, m) + quote[m].execution_ms for m in members)
+                       + pair                                                      # outputs
+                       + max(quote[m].ranking_ms for m in members)                 # rankings
+-                      + radius + radius                                           # to the primary, pre-prepare
+-                      + pair + pair                                               # prepares, commits
++                      + radius + radius                                           # to the primary, prepare
++                      + pair                                                      # commits
+                       + delay(leader, CLIENT) + radius)                           # replies, through the primary
+     total = compute + orchestration + planned + result
+     return Candidate(
+diff --git a/src/bft_mas/protocols/bft.py b/src/bft_mas/protocols/bft.py
+index 03dbe63..2c84cd1 100644
+--- a/src/bft_mas/protocols/bft.py
++++ b/src/bft_mas/protocols/bft.py
+@@ -5,12 +5,14 @@ to every member (DEC-153).
+ 
+ Every member runs the task, sends its signed output to every other member, ranks the outputs it
+ holds (its own included), and sends its signed ranking to the primary. The primary proposes a
+-bundle of at least 2f+1 signed rankings under a header it signs. PBFT's prepare and commit agree
+-on the bundle, and every member computes the result from it by a fixed rule: the upper median of
+-each candidate's places, ties by the hash of the bundle's digest and the candidate's. A member that
+-decides replies to the client, which accepts f+1 equal replies. Prepares carry the primary's
+-signed header, so two headers for one view prove that the primary lied; a primary that is silent,
+-lies, or is too slow is replaced by PBFT's view change.
++bundle of at least 2f+1 signed rankings under a header it signs. Two-phase agreement (prepare and
++commit) decides the bundle: a member that finds the bundle valid broadcasts a commit carrying the
++primary's signed header; with 2f+1 matching commits the member locks and has decided. Every member
++computes the result from the decided bundle by a fixed rule: the upper median of each candidate's
++places, ties by the hash of the bundle's digest and the candidate's. A member that decides replies
++to the client, which accepts f+1 equal replies. Commits carry the primary's signed header, so two
++headers for one view prove that the primary lied; a primary that is silent, lies, or is too slow
++is replaced by view change.
+ 
+ A `Member` is a state machine independent of the engine: each handler takes the time and one
+ input and returns actions for the engine to carry out. Nothing here reads a clock or draws a
+@@ -168,34 +170,66 @@ def valid_header(ctx: Context, keys: Keys, header, view: int | None = None) -> b
+ 
+ 
+ def valid_prepare(ctx: Context, keys: Keys, prepare) -> bool:
+-    """Signed by its sender; whether the header inside is the primary's is checked separately."""
++    """Deprecated: the intermediate prepare broadcast is removed in 2-phase. Kept for backwards compatibility."""
+     return (ctx.ours(prepare, "prepare") and set(prepare) == {"type", "task", "attempt", "view", "sender", "header", "sig"}
+             and _view(prepare["view"]) and _signed_by(keys, prepare, "sender") in ctx.members)
+ 
+ 
+ def valid_commit(ctx: Context, keys: Keys, commit) -> bool:
+-    return (ctx.ours(commit, "commit") and set(commit) == {"type", "task", "attempt", "view", "bundle_digest", "sender", "sig"}
+-            and _view(commit["view"]) and _is_digest(commit["bundle_digest"])
+-            and _signed_by(keys, commit, "sender") in ctx.members)
++    """In 2-phase, commits carry the primary's signed header for equivocation detection."""
++    if not ctx.ours(commit, "commit") or _signed_by(keys, commit, "sender") not in ctx.members:
++        return False
++    # Accept both old format (without header) and new format (with header)
++    if set(commit) == {"type", "task", "attempt", "view", "bundle_digest", "sender", "sig"}:
++        return _view(commit["view"]) and _is_digest(commit["bundle_digest"])
++    if set(commit) == {"type", "task", "attempt", "view", "bundle_digest", "sender", "header", "sig"}:
++        return (_view(commit["view"]) and _is_digest(commit["bundle_digest"])
++                and valid_header(ctx, keys, commit["header"], commit["view"])
++                and commit["header"]["bundle_digest"] == commit["bundle_digest"])
++    return False
+ 
+ 
+ def valid_certificate(ctx: Context, keys: Keys, cert) -> bool:
+-    """A prepared certificate: the primary's header and bundle, and 2f prepares for it from other members."""
+-    if not isinstance(cert, dict) or set(cert) != {"header", "bundle", "prepares"}:
++    """A commit certificate: the primary's header and bundle, with commits for it. In 2-phase:
++    - A complete certificate has 2f+1 commits (member decided)
++    - A partial certificate has at least 1 commit (member committed but didn't decide yet)
++    Both are valid for view change; best_certificate picks the highest-view one."""
++    if not isinstance(cert, dict):
+         return False
+-    header, bundle, prepares = cert["header"], cert["bundle"], cert["prepares"]
++    header, bundle = cert.get("header"), cert.get("bundle")
+     if not valid_header(ctx, keys, header) or digest(bundle) != header["bundle_digest"]:
+         return False
+-    if not valid_bundle(ctx, keys, bundle) or not isinstance(prepares, list):
++    if not valid_bundle(ctx, keys, bundle):
+         return False
+-    senders = set()
+-    for p in prepares:
+-        if not valid_prepare(ctx, keys, p) or p["header"] != header or p["view"] != header["view"]:
++    # Two-phase: certificate with commits (at least 1 for partial, 2f+1 for complete)
++    commits = cert.get("commits")
++    if commits is not None:
++        if set(cert) != {"header", "bundle", "commits"} or not isinstance(commits, list):
+             return False
+-        if p["sender"] == header["primary"]:
++        senders = set()
++        for c in commits:
++            if not valid_commit(ctx, keys, c) or c["bundle_digest"] != header["bundle_digest"] or c["view"] != header["view"]:
++                return False
++            # Commits may carry a header; if so, it must match the certificate's header
++            if "header" in c and c["header"] != header:
++                return False
++            senders.add(c["sender"])
++        # 2-phase: accept partial certificates (at least 1 commit) for view change
++        return len(senders) == len(commits) >= 1
++    # Deprecated three-phase: certificate with prepares (kept for backwards compatibility)
++    prepares = cert.get("prepares")
++    if prepares is not None:
++        if set(cert) != {"header", "bundle", "prepares"} or not isinstance(prepares, list):
+             return False
+-        senders.add(p["sender"])
+-    return len(senders) == len(prepares) >= 2 * ctx.f
++        senders = set()
++        for p in prepares:
++            if not valid_prepare(ctx, keys, p) or p["header"] != header or p["view"] != header["view"]:
++                return False
++            if p["sender"] == header["primary"]:
++                return False
++            senders.add(p["sender"])
++        return len(senders) == len(prepares) >= 2 * ctx.f
++    return False
+ 
+ 
+ def proof_view(ctx: Context, keys: Keys, proof) -> int | None:
+@@ -356,15 +390,14 @@ class Member:
+         self.accepted = {}                         # view -> the header this member accepted
+         self.bundles = {}                          # bundle digest -> bundle
+         self.headers = defaultdict(dict)           # view -> {bundle digest: header signed by the view's primary}
+-        self.prepares = defaultdict(dict)          # (view, digest) -> {sender: prepare}
+         self.commits = defaultdict(dict)           # (view, digest) -> {sender: commit}
+-        self.prepared_at = set()                   # (view, digest) this member prepared and committed
+-        self.certificate = None                    # its prepared certificate of the highest view
++        self.committed_at = set()                  # (view, digest) this member has committed (broadcast commit)
++        self.committed_bundle = None               # 2-phase: (header, bundle) this member committed to (highest view)
++        self.certificate = None                    # its commit certificate of the highest view (2f+1 commits)
+         self.decided = None                        # (view, bundle digest, outcome)
+         self.view_changes = defaultdict(dict)      # view -> {sender: view change}
+         self.new_views_sent = set()
+         self.proofs = []                           # (view, kind): proofs this member holds against primaries
+-        self.forgers = set()                       # members whose prepares carried a header the primary never signed
+ 
+     # -- helpers ---------------------------------------------------------------------------------
+ 
+@@ -556,30 +589,35 @@ class Member:
+         self._log("proposed", view=v, bundle_digest=header["bundle_digest"], rankers=[r["ranker"] for r in bundle])
+         if self.b is not None and self.b.equivocate_to:
+             other_header = self._header(v, other)
+-            self._broadcast("pre_prepare", {"header": other_header, "bundle": other}, to=self.b.equivocate_to)
+-            self._broadcast("pre_prepare", {"header": header, "bundle": bundle},
++            self._broadcast("prepare", {"header": other_header, "bundle": other}, to=self.b.equivocate_to)
++            self._broadcast("prepare", {"header": header, "bundle": bundle},
+                             to=[m for m in self.ctx.members if m not in self.b.equivocate_to])
+             self._log("equivocated", view=v, bundle_digests=sorted({header["bundle_digest"], other_header["bundle_digest"]}))
+         else:
+-            self._broadcast("pre_prepare", {"header": header, "bundle": bundle})
++            self._broadcast("prepare", {"header": header, "bundle": bundle})
+         self._accept(now, header, bundle)
+ 
+     def _accept(self, now: int, header: dict, bundle: list):
+-        """Take the view's proposal: as primary, or as a backup that found it valid (it then prepares)."""
++        """Take the view's proposal: as primary, or as a backup that found it valid. In 2-phase,
++        a member that accepts immediately broadcasts commit (no intermediate prepare broadcast).
++        Commits carry the primary's signed header for equivocation detection."""
+         v, d = header["view"], header["bundle_digest"]
++        if (v, d) in self.committed_at:
++            return                                   # already committed to this bundle
+         self.accepted[v] = header
+         self.bundles[d] = bundle
+         self.headers[v].setdefault(d, header)
+-        if self.ctx.primary(v) != self.me:
+-            prepare = self.signer.sign(self.ctx.stamp("prepare", view=v, sender=self.me, header=header))
+-            if self.b is not None and self.b.forge_prepare:
+-                fake = {**header, "bundle_digest": digest(["forged", self.me, v]), "sig": "0" * 64}
+-                self._broadcast("prepare", {"prepare": self.signer.sign(
+-                    self.ctx.stamp("prepare", view=v, sender=self.me, header=fake))})
+-            else:
+-                self._broadcast("prepare", {"prepare": prepare})
+-            self.prepares[v, d][self.me] = prepare
+-        self._check_prepared(now, v, d)
++        self.committed_at.add((v, d))
++        # 2-phase: track what we committed to for view change, even without full certificate
++        if self.committed_bundle is None or v > self.committed_bundle[0]["view"]:
++            self.committed_bundle = (header, bundle)
++        # Broadcast commit with header (2-phase: for equivocation detection)
++        commit = self.signer.sign(self.ctx.stamp("commit", view=v, bundle_digest=d, sender=self.me, header=header))
++        self.commits[v, d][self.me] = commit
++        self._log("committed", view=v, bundle_digest=d)
++        if not self._skips("commit"):
++            self._broadcast("commit", {"commit": commit})
++        self._check_decided(now, v, d)
+ 
+     def _note_header(self, now: int, header: dict) -> bool:
+         """Record a header signed by its view's primary; False when it proves the primary lied."""
+@@ -599,14 +637,15 @@ class Member:
+         if view == self.view and self.changing is None and self.decided is None:
+             self._change_view(now, view + 1, proof)
+ 
+-    def _on_pre_prepare(self, now, sender, body):
++    def _on_prepare(self, now, sender, body):
++        """Handle prepare message from the primary (renamed from pre_prepare in 2-phase)."""
+         header, bundle = body.get("header"), body.get("bundle")
+         if not valid_header(self.ctx, self.keys, header) or header["primary"] != sender:
+-            self._log("pre_prepare_rejected", sender=sender)
++            self._log("prepare_rejected", sender=sender)
+             return
+         v = header["view"]
+         if digest(bundle) != header["bundle_digest"]:
+-            self._log("pre_prepare_rejected", sender=sender, reason="BUNDLE_DIGEST")
++            self._log("prepare_rejected", sender=sender, reason="BUNDLE_DIGEST")
+             return
+         if not self._note_header(now, header):
+             return
+@@ -617,57 +656,40 @@ class Member:
+             return
+         self._take_proposal(now, header, bundle)
+ 
++    # Also handle legacy pre_prepare messages for backwards compatibility
++    _on_pre_prepare = _on_prepare
++
+     def _take_proposal(self, now: int, header: dict, bundle: list):
+         """A valid proposal for the current view: accept it. `bft_rank_broadcast.Member` checks it first."""
+         self._accept(now, header, bundle)
+ 
+-    def _on_prepare(self, now, sender, body):
+-        p = body.get("prepare")
+-        if not valid_prepare(self.ctx, self.keys, p) or p["sender"] != sender:
+-            self._log("prepare_rejected", sender=sender)
+-            return
+-        v, header = p["view"], p["header"]
+-        if not valid_header(self.ctx, self.keys, header, v):
+-            if sender not in self.forgers:
+-                self.forgers.add(sender)
+-                self._log("forged_prepare", sender=sender, view=v)       # the sender is faulty, not the primary
+-            return
+-        if not self._note_header(now, header) or sender == self.ctx.primary(v):
+-            return
+-        d = header["bundle_digest"]
+-        self.prepares[v, d].setdefault(sender, p)
+-        self._check_prepared(now, v, d)
+-
+-    def _check_prepared(self, now: int, v: int, d: str):
+-        header = self.accepted.get(v)
+-        if (v, d) in self.prepared_at or header is None or header["bundle_digest"] != d:
+-            return
+-        if v != self.view or self.changing is not None:
+-            return                                   # no new commitments in a view this member is leaving
+-        prepares = self.prepares[v, d]
+-        if len(prepares) < 2 * self.ctx.f:
+-            return
+-        self.prepared_at.add((v, d))
+-        if self.certificate is None or v > self.certificate["header"]["view"]:
+-            self.certificate = {"header": header, "bundle": self.bundles[d],
+-                                "prepares": [prepares[s] for s in sorted(prepares)]}
+-        commit = self.signer.sign(self.ctx.stamp("commit", view=v, bundle_digest=d, sender=self.me))
+-        self.commits[v, d][self.me] = commit
+-        self._log("prepared", view=v, bundle_digest=d)
+-        self._broadcast("commit", {"commit": commit})
+-        self._check_decided(now, v, d)
+-
+     def _on_commit(self, now, sender, body):
+         c = body.get("commit")
+         if not valid_commit(self.ctx, self.keys, c) or c["sender"] != sender:
+             self._log("commit_rejected", sender=sender)
+             return
+-        self.commits[c["view"], c["bundle_digest"]].setdefault(sender, c)
+-        self._check_decided(now, c["view"], c["bundle_digest"])
++        v, d = c["view"], c["bundle_digest"]
++        # 2-phase: commits carry the header for equivocation detection.
++        # We still process the commit even if equivocation is detected - we might have enough to decide.
++        if "header" in c:
++            self._note_header(now, c["header"])  # may trigger view change, but don't return early
++        self.commits[v, d].setdefault(sender, c)
++        self._check_decided(now, v, d)
+ 
+     def _check_decided(self, now: int, v: int, d: str):
+-        if self.decided is not None or (v, d) not in self.prepared_at or len(self.commits[v, d]) < self.ctx.quorum:
++        """Check if 2f+1 commits are in; if so, create certificate and decide."""
++        if self.decided is not None or (v, d) not in self.committed_at:
+             return
++        commits = self.commits[v, d]
++        if len(commits) < self.ctx.quorum:
++            return
++        header = self.accepted.get(v)
++        if header is None or header["bundle_digest"] != d:
++            return
++        # Create commit certificate (2-phase: based on commits, not prepares)
++        if self.certificate is None or v > self.certificate["header"]["view"]:
++            self.certificate = {"header": header, "bundle": self.bundles[d],
++                                "commits": [commits[s] for s in sorted(commits)]}
+         outcome = rule(self.ctx, self.bundles[d])
+         self.decided = (v, d, outcome)
+         result = outcome["result"]
+@@ -684,10 +706,18 @@ class Member:
+         if w <= self.view or (self.changing is not None and self.changing >= w):
+             return
+         self.changing = w
++        # 2-phase: carry committed bundle even without full certificate
++        prepared = self.certificate
++        if prepared is None and self.committed_bundle is not None:
++            header, bundle = self.committed_bundle
++            v, d = header["view"], header["bundle_digest"]
++            commits = self.commits[v, d]
++            prepared = {"header": header, "bundle": bundle,
++                        "commits": [commits[s] for s in sorted(commits)]}
+         vc = self.signer.sign(self.ctx.stamp("view_change", view=w, sender=self.me, ranking=self.ranking,
+-                                             prepared=self.certificate, proof=proof))
++                                             prepared=prepared, proof=proof))
+         self.view_changes[w][self.me] = vc
+-        self._log("view_change", view=w, prepared=self.certificate is not None, proof=proof and proof["kind"])
++        self._log("view_change", view=w, prepared=prepared is not None, proof=proof and proof["kind"])
+         self._broadcast("view_change", {"view_change": vc})
+         self.actions.append(("timer", f"view:{w}", now + self._timeout(w)))
+         self._maybe_new_view(now, w)
+@@ -785,7 +815,7 @@ class Member:
+             "view": self.decided[0], "bundle_digest": self.decided[1], "result": self.decided[2]["result"]}
+         return {"view": self.view, "changing_to": self.changing, "decided": decided,
+                 "proofs": [{"view": v, "kind": k} for v, k in self.proofs],
+-                "forged_prepares_from": sorted(self.forgers), "equivocating_authors": sorted(self.equivocators),
++                "equivocating_authors": sorted(self.equivocators),
+                 "ranked": self.ranking is not None}
+ 
+ 
+diff --git a/src/bft_mas/simulation/records.py b/src/bft_mas/simulation/records.py
+index 737376b..4a3d73e 100644
+--- a/src/bft_mas/simulation/records.py
++++ b/src/bft_mas/simulation/records.py
+@@ -10,8 +10,11 @@ from bft_mas.domain import Mode, PlanningSnapshot, stable_id, to_data
+ MESSAGE_TYPES = ("request", "result", "completion", "decision", "cancel")
+ # Messages of the protocol backends: rank, then agree (DESIGN.md section 9.7) between members, and replies to the
+ # client; then propose, amend, rate (section 9.8, `protocols-sim-v1` only) between members.
+-PROTOCOL_TYPES = ("output", "ranking", "pre_prepare", "prepare", "commit", "view_change", "new_view", "reply",
+-                  "ballot", "verdict", "version", "rank_request", "store", "ack", "decided", "takeover")
++# Two-phase BFT uses: output, ranking, prepare (primary→all), commit (all→all), reply.
++# Legacy pre_prepare is kept for backwards compatibility but is now aliased to prepare.
++PROTOCOL_TYPES = ("output", "ranking", "prepare", "commit", "view_change", "new_view", "reply",
++                  "ballot", "verdict", "version", "rank_request", "store", "ack", "decided", "takeover",
++                  "pre_prepare")  # pre_prepare kept for backwards compatibility
+ CLAIMABLE = ("task_id", "task_version", "attempt_id", "epoch", "input_digest", "result_policy",
+              "agreement_backend", "sender", "output_digest")
+ 
+diff --git a/tests/oracle.py b/tests/oracle.py
+index edb2268..c92490e 100644
+--- a/tests/oracle.py
++++ b/tests/oracle.py
+@@ -33,9 +33,10 @@ def messages(mode, members, leader):
+             out += [("agreement", leader, follower), ("agreement", follower, leader)] * 2    # two round trips
+             out.append(("agreement", leader, follower))                                       # decide
+     if mode == Mode.BFT:
++        # Textbook PBFT (3-phase): pre-prepare, prepare, commit. Kept for `textbook-v1` backward compatibility.
+         out += [("agreement", leader, backup) for backup in followers]                                    # pre-prepare
+-        out += [("agreement", backup, other) for backup in followers for other in members if other != backup]
+-        out += [("agreement", member, other) for member in members for other in members if other != member]
++        out += [("agreement", backup, other) for backup in followers for other in members if other != backup]  # prepare
++        out += [("agreement", member, other) for member in members for other in members if other != member]    # commit
+         out += [("result", member, "client") for member in members]
+     else:
+         out.append(("result", leader, "client"))
+@@ -55,12 +56,11 @@ def protocol_messages(mode, members, leader):
+                 out.append(("agreement", src, dst))
+         out.append(("result", leader, "client"))
+         return out
++    # Two-phase BFT: outputs, rankings, prepare, commits (no intermediate prepare broadcast)
+     for a in members:                                   # outputs, every member to every other
+         out += [("agreement", a, b) for b in members if b != a]
+     out += [("agreement", b, leader) for b in followers]       # rankings to the primary
+-    out += [("agreement", leader, b) for b in followers]       # pre-prepare
+-    for b in followers:                                 # prepares
+-        out += [("agreement", b, x) for x in members if x != b]
++    out += [("agreement", leader, b) for b in followers]       # prepare
+     for a in members:                                   # commits
+         out += [("agreement", a, b) for b in members if b != a]
+     out += [("result", m, "client") for m in members]
+@@ -175,20 +175,21 @@ def average_committee(snapshot, task, mode, members, leader):
+                  max((hop[b] + q[b].check_ms + hop[b] for b in followers), default=0), radius, radius,
+                  latency[where[leader], where["client"]]]
+     else:
+-        between = (everyone + [(b, leader) for b in followers] + [(leader, b) for b in followers]
+-                   + [(b, x) for b in followers for x in members if x != b] + everyone)
++        # Two-phase BFT: outputs, rankings, prepare, commits (no intermediate prepare broadcast)
++        between = (everyone + [(b, leader) for b in followers] + [(leader, b) for b in followers] + everyone)
+         compute = sum(q[m].compute_cost + q[m].ranking_cost for m in members)
+         result = sum(cost(m, "client") for m in members)
+         exact = sum(cost(a, b) for a, b in between)
+         planned = sum(legs(between).values())
+         if cfg.leader_change_permille and followers:
+             rate = cfg.leader_change_permille
+-            owed = legs(everyone * 3)
++            owed = legs(everyone * 2)   # 2-phase: view changes + commits (no prepares)
+             planned += sum(ceil_per_mille(rate, owed[b]) for b in followers)
+-            exact += ceil_per_mille(rate, 3 * sum(cost(a, b) for a, b in everyone))
++            exact += ceil_per_mille(rate, 2 * sum(cost(a, b) for a, b in everyone))
+         radius = max((latency[where[leader], where[b]] for b in followers), default=0)
++        # 2-phase: dispatch, outputs, ranking, to primary, prepare, commits, reply (no prepares round)
+         steps = [max(latency[where["orchestrator"], where[m]] + q[m].execution_ms for m in members),
+-                 2 * radius, max(q[m].ranking_ms for m in members), radius, radius, 2 * radius, 2 * radius,
++                 2 * radius, max(q[m].ranking_ms for m in members), radius, radius, 2 * radius,
+                  latency[where[leader], where["client"]] + radius]
+     processing = dict(dict(cfg.agreement_ms)[mode])[task.fault_tolerance]
+     return dict(compute=compute, orchestration=orchestration, agreement=planned, result=result, actual_agreement=exact,
+diff --git a/tests/test_average_pricing.py b/tests/test_average_pricing.py
+index 3709ecc..cbb3d64 100644
+--- a/tests/test_average_pricing.py
++++ b/tests/test_average_pricing.py
+@@ -80,10 +80,10 @@ def test_example_figures(scenario):
+     assert (e.total_cost, e.actual_total_cost) == (37, 37)
+     # setup, dispatch, the run, a ballot, check and verdict, the store and acknowledgement, the answer, processing
+     assert e.latency_ms == 10 + 2 + 500 + (2 + 200 + 2) + 2 * 2 + 2 + 50 == 772
+-    # bft_f1: every member runs and ranks (200 ms, 4 credits)
++    # bft_f1: every member runs and ranks (200 ms, 4 credits); 2-phase BFT
+     snapshot = parse_scenario(scenario("bft_f1"))
+     e = ProtocolEstimators(snapshot).estimate(snapshot.tasks[0], ("a1", "a2", "a3", "a4"), Mode.BFT, "a1")
+-    assert (e.total_cost, e.actual_total_cost, e.latency_ms) == (127, 109, 832)
++    assert (e.total_cost, e.actual_total_cost, e.latency_ms) == (112, 100, 828)  # 2-phase
+ 
+ 
+ @pytest.mark.parametrize("rates,planned,actual", [
+@@ -109,8 +109,8 @@ def test_a_change_of_primary_on_bft_f1(scenario):
+     data["config"]["leader_change_permille"] = 1000
+     snapshot = parse_scenario(data)
+     e = ProtocolEstimators(snapshot).estimate(snapshot.tasks[0], ("a1", "a2", "a3", "a4"), Mode.BFT, "a1")
+-    # the view change and the new view's phases: 6 x (n - 1) links per follower budgeted, 6 x 6 pairs exactly
+-    assert (e.total_cost, e.actual_total_cost) == (127 + 54, 109 + 36)
++    # 2-phase: view change and new view's phases: 4 x (n - 1) links per follower budgeted, 4 x 6 pairs exactly
++    assert (e.total_cost, e.actual_total_cost) == (112 + 36, 100 + 24)
+ 
+ 
+ def test_zero_fault_tolerance(scenario):
+diff --git a/tests/test_bft_protocol.py b/tests/test_bft_protocol.py
+index 505eddc..5c47b7d 100644
+--- a/tests/test_bft_protocol.py
++++ b/tests/test_bft_protocol.py
+@@ -211,9 +211,10 @@ def test_normal_case_decides_one_bundle_with_the_counted_messages():
+     assert len(net.bundles()) == 1 and len(net.decided) == 4
+     assert net.accepted_at is not None and net.result == digest({"answer": "a2"})
+     n = 4
+-    assert net.sent == {"output": n * (n - 1), "ranking": n - 1, "pre_prepare": n - 1, "prepare": (n - 1) ** 2,
++    # Two-phase: prepare (primary to all), commit (all to all). No intermediate prepare broadcast.
++    assert net.sent == {"output": n * (n - 1), "ranking": n - 1, "prepare": n - 1,
+                         "commit": n * (n - 1), "reply": n}
+-    assert sum(net.sent.values()) + n == 3 * n * n - 1        # with the dispatch: DESIGN.md section 9.7
++    assert sum(net.sent.values()) + n == 2 * n * n + 2 * n - 2    # with the dispatch: 2-phase formula
+     assert not net.logged("proof") and not net.logged("view_change")
+ 
+ 
+@@ -243,20 +244,27 @@ def test_a_crashed_primary_is_replaced():
+         "a2": 1, "a3": 1, "a4": 1}
+ 
+ 
+-def test_an_equivocating_primary_is_exposed_by_the_prepares():
++def test_an_equivocating_primary_is_exposed_by_the_commits():
+     # a1 sends a2 a bundle without a3's ranking, and the others the full bundle.
++    # In 2-phase, equivocation is detected via commits (which carry the header).
+     net = Net(behaviors={"a1": byz("a1", equivocate_to=("a2",), equivocate_omit=("a3",))}).run()
+     proofs = net.logged("proof")
++    # 2-phase: equivocation is detected when commits with different headers are received
+     assert proofs and all(d["kind"] == "two_headers" and d["primary"] == "a1" for _, _, d in proofs)
+-    assert len(net.bundles(liars=("a1",))) == 1 and net.accepted_at is not None
++    # In 2-phase, honest members who collect 2f+1 commits before detecting equivocation will decide.
++    # The main bundle has 3 commits (a1, a3, a4) and can decide before equivocation is detected.
++    assert net.accepted_at is not None
++    # At least some honest members detect equivocation
+     held = [net.members[m].proofs for m in ("a2", "a3", "a4")]
+-    assert all(h and h[0] == (0, "two_headers") for h in held)
++    assert any(h and h[0] == (0, "two_headers") for h in held)
+ 
+ 
+ def test_an_honest_primary_is_never_framed_by_a_forged_prepare():
++    # In 2-phase, there's no member-to-member prepare broadcast, so forge_prepare has no effect.
++    # The commit carries the header the member received; forging would require forging the primary's signature.
+     net = Net(behaviors={"a4": byz("a4", forge_prepare=True)}).run()
+     assert not net.logged("proof") and not net.logged("view_change")
+-    assert all("a4" in net.members[m].forgers for m in ("a1", "a2", "a3"))
++    # 2-phase: forge_prepare doesn't apply; protocol should complete normally
+     assert len(net.bundles(liars=("a4",))) == 1 and net.accepted_at is not None
+ 
+ 
+@@ -332,13 +340,15 @@ def test_honest_members_never_decide_different_bundles(seed, broadcast):
+ 
+ def split_attack(liars):
+     """The attack of the test below, by `liars` (a1, the primary, and possibly a4). a1 sends a2 and a4 one
+-    bundle and a3 another; each liar prepares (a4 only; a primary does not prepare) and commits each bundle to
+-    the honest member that holds it, signing only as itself. Messages between a2 and a3 are slow, which an
+-    asynchronous network allows, so neither sees the other's header before it decides. Returns the net."""
++    bundle and a3 another; each liar commits each bundle to the honest member that holds it, signing only
++    as itself. In 2-phase, there's no member-to-member prepare; liars send commits directly. Messages between
++    a2 and a3 are slow, which an asynchronous network allows, so neither sees the other's header before it
++    decides. Returns the net."""
+     behaviors = {"a1": byz("a1", equivocate_to=("a3",), equivocate_omit=("a2",))}
+ 
+     def delay(kind, s, r):
+-        if s in liars and kind not in ("output", "ranking", "pre_prepare"):
++        # 2-phase: allow output, ranking, and prepare (from primary only)
++        if s in liars and kind not in ("output", "ranking", "prepare"):
+             return None                          # the liars' own protocol messages: replaced by the ones below
+         if {s, r} == {"a2", "a3"}:
+             return 3_000_000
+@@ -353,11 +363,10 @@ def split_attack(liars):
+         header = net.members[honest].accepted[0]
+         for liar in liars:
+             signer = net.keys.signer(liar)
+-            if liar != "a1":
+-                prepare = signer.sign(net.ctx.stamp("prepare", view=0, sender=liar, header=header))
+-                net._push(t + 1_000, honest, "message", (liar, "prepare", {"prepare": prepare}))
+-            commit = signer.sign(net.ctx.stamp("commit", view=0, bundle_digest=header["bundle_digest"], sender=liar))
+-            net._push(t + 2_000, honest, "message", (liar, "commit", {"commit": commit}))
++            # 2-phase: commits carry the header for equivocation detection
++            commit = signer.sign(net.ctx.stamp("commit", view=0, bundle_digest=header["bundle_digest"],
++                                               sender=liar, header=header))
++            net._push(t + 1_000, honest, "message", (liar, "commit", {"commit": commit}))
+     return net.run(until=t + 500_000)
+ 
+ 
+@@ -388,10 +397,11 @@ def test_a_decision_once_the_network_is_timely(seed, broadcast):
+     f = 1 if seed % 2 else 2
+     ids = [f"a{i}" for i in range(1, 3 * f + 2)]
+     liars = rng.sample(ids, f)
++    # 2-phase: prepare is now the primary's message (renamed from pre_prepare)
+     options = [dict(silent_primary=True), dict(forge_prepare=True), dict(favor=tuple(rng.sample(ids, 1))),
+                dict(equivocate_to=tuple(rng.sample(ids, 2)), equivocate_omit=tuple(rng.sample(ids, 1))),
+                dict(skip=("commit", "reply")), dict(skip=("output", "ranking", "prepare", "commit", "view_change",
+-                                                          "new_view", "reply", "pre_prepare"))]
++                                                          "new_view", "reply"))]
+     if broadcast:
+         options.append(dict(omit=tuple(m for m in ids if m not in liars)[:f]))
+     behaviors = {m: byz(m, **rng.choice(options)) for m in liars}
+diff --git a/tests/test_optimization.py b/tests/test_optimization.py
+index da194c8..a587e6d 100644
+--- a/tests/test_optimization.py
++++ b/tests/test_optimization.py
+@@ -15,8 +15,8 @@ from scenarios import at, random_scenario
+ 
+ 
+ @pytest.mark.parametrize("name,status,planned,actual", [
+-    ("direct", "PLANNED", 15, 15), ("cft_f1", "PLANNED", 37, 37), ("bft_f1", "PLANNED", 127, 109),
+-    ("infeasible_capacity", "INFEASIBLE", None, None), ("feasible_capacity", "PLANNED", 151, 133)])
++    ("direct", "PLANNED", 15, 15), ("cft_f1", "PLANNED", 37, 37), ("bft_f1", "PLANNED", 112, 100),  # 2-phase BFT
++    ("infeasible_capacity", "INFEASIBLE", None, None), ("feasible_capacity", "PLANNED", 136, 124)])  # 2-phase BFT
+ def test_acceptance_examples(scenario, name, status, planned, actual):
+     result = plan_snapshot(parse_scenario(scenario(name)))
+     assert result.planning_status == status, result

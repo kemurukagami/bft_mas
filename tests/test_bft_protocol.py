@@ -171,6 +171,29 @@ def test_rule_on_the_lift_example():
     assert out["result"] == min((x, y), key=lambda d: out["candidates"][d]["tie_key"])
 
 
+def test_tie_break_ignores_signatures_ranker_ids_and_the_task():
+    # DEC-173: the same ranking orders break a tie the same way under other keys, other member
+    # names, another task and another order of the rankings in the bundle.
+    r = {"a1": ["a1", "a2", "a3", "a4"], "a2": ["a2", "a1", "a3", "a4"],
+         "a3": ["a3", "a2", "a1", "a4"], "a4": ["a1", "a4", "a3", "a2"]}
+    net = Net()
+    out = rule(net.ctx, [ranking(net, m, r[m]) for m in ("a1", "a2", "a3", "a4")])
+    x, y = digest({"answer": "a1"}), digest({"answer": "a2"})
+    assert out["candidates"][x]["score"] == out["candidates"][y]["score"]               # a tie
+    other = Net()
+    other.keys = Keys("another secret", other.members_ids)
+    other.ctx = Context("t9", "att9", other.members_ids, primaries(other.members_ids, "a3"), 1, POLICY)
+    names = {"a1": "a4", "a2": "a3", "a3": "a2", "a4": "a1"}       # rankers renamed, authors kept
+    again = rule(other.ctx, [ranking(other, names[m], r[m]) for m in ("a4", "a2", "a3", "a1")])
+    assert again["bundle_digest"] != out["bundle_digest"] and again["tie_basis"] == out["tie_basis"]
+    assert again["result"] == out["result"]
+    assert {d: c["tie_key"] for d, c in again["candidates"].items()} == {d: c["tie_key"] for d, c in out["candidates"].items()}
+    # a different order in one ranking changes the basis
+    changed = rule(net.ctx, [ranking(net, m, r[m] if m != "a3" else ["a3", "a1", "a2", "a4"])
+                             for m in ("a1", "a2", "a3", "a4")])
+    assert changed["tie_basis"] != out["tie_basis"]
+
+
 def test_rule_candidates_need_f_plus_1_listings_and_unlisted_go_last():
     net = Net()
     bundle = [ranking(net, "a1", ["a1", "a4"]), ranking(net, "a2", ["a2", "a1"]), ranking(net, "a3", ["a3", "a1"])]
@@ -377,6 +400,92 @@ def test_f_liars_cannot_split_the_honest_members():
     net = split_attack(("a1",))
     assert len(net.bundles(liars=("a1",))) <= 1
     assert any(d["kind"] == "two_headers" for _, _, d in net.logged("proof"))
+
+
+def hidden_vote_attack(broadcast, seed, stall):
+    """The attacks of DESIGN X46 (DEC-162). a1, the primary and the only liar (f = 1), sends a2 and a4 one valid
+    bundle and a3 another, and its commit to a4 only. With `broadcast` both bundles hold all n rankers, since a1
+    signs two rankings of its own; otherwise the second leaves out a3's. Messages from and to a4 are then slow,
+    except a2's prepare and commit to it, so the view change hears a2, a3 and a1, which reports no certificate.
+    With `stall`, a3's prepare reaches a2 late: a2 is prepared, commits, and a4 decides in view 0. Returns the
+    net and the digests of the two bundles."""
+    rng = random.Random(seed)
+    ids = ("a1", "a2", "a3", "a4")
+    taste = {m: rng.sample(ids, 4) for m in ids}
+    late, stage = 30_000_000, {"cut": False, "liar_votes": False}
+
+    def delay(kind, s, r):
+        if s == "a1" and (kind in ("pre_prepare", "view_change", "reply", "new_view")
+                          or kind in ("prepare", "commit") and not stage["liar_votes"]):
+            return None                          # the liar's own messages: replaced by the ones below
+        if not stage["cut"]:
+            return 1_000
+        if kind in ("prepare", "commit") and (s, r) == ("a2", "a4"):
+            return 1_000
+        if "a4" in (s, r) and r != "client":
+            # with `stall`, a4's prepare still reaches a2, which is then prepared
+            return 1_000 if stall and (kind, s, r) == ("prepare", "a4", "a2") else late
+        if stall and (kind, s, r) == ("prepare", "a3", "a2"):
+            return 20_000
+        return 1_000
+
+    net = Net(delay=delay, broadcast=broadcast)
+    for member in net.members.values():
+        member.judge = lambda me, own, values: sorted(values, key=lambda d: taste[me].index(values[d]["answer"]))
+    t = 0
+    while 0 not in net.members["a1"].accepted:
+        t += 250
+        assert t < 2_000_000, "the primary never proposed"
+        net.run(until=t)
+    stage["cut"] = True
+    signer, rankings = net.keys.signer("a1"), net.members["a1"].rankings
+    first = [rankings[m] for m in ids]
+    if broadcast:
+        own = list(reversed(rankings["a1"]["order"]))
+        second = [signer.sign(net.ctx.stamp("ranking", ranker="a1", order=own))] + first[1:]
+    else:
+        second = [x for x in first if x["ranker"] != "a3"]
+    headers = {}
+    for name, bundle in (("first", first), ("second", second)):
+        headers[name] = signer.sign(net.ctx.stamp("header", view=0, primary="a1", bundle_digest=digest(bundle)))
+    for m in ("a2", "a3", "a4"):
+        header, bundle = (headers["second"], second) if m == "a3" else (headers["first"], first)
+        net._push(t + 900, m, "message", ("a1", "pre_prepare", {"header": header, "bundle": bundle}))
+    d = headers["first"]["bundle_digest"]
+    commit = signer.sign(net.ctx.stamp("commit", view=0, bundle_digest=d, sender="a1"))
+    net._push(t + 1_500, "a4", "message", ("a1", "commit", {"commit": commit}))
+    report = signer.sign(net.ctx.stamp("view_change", view=1, sender="a1", ranking=rankings["a1"], prepared=None,
+                                       proof=None))
+    for m in ("a2", "a3"):
+        net._push(t + 60_000, m, "message", ("a1", "view_change", {"view_change": report}))
+    net.run(until=t + 55_000)
+    stage["liar_votes"] = True
+    net.run(until=t + 20_000_000)
+    return net, d, headers["second"]["bundle_digest"]
+
+
+@pytest.mark.parametrize("broadcast", [False, True])
+@pytest.mark.parametrize("seed", range(20))
+def test_a_vote_shown_to_one_member_does_not_split_the_others(seed, broadcast):
+    """a4 holds a1's hidden commit for the first bundle, and the view change cannot hear a4. Without the prepare
+    step a4 would decide there while the others decide in view 1; with it a4 cannot, since a2 is not prepared."""
+    net, first, second = hidden_vote_attack(broadcast, seed, stall=False)
+    assert first != second and any(d["kind"] == "two_headers" for _, _, d in net.logged("proof"))
+    assert net.members["a4"].decided is None or net.members["a4"].decided[0] > 0
+    assert all(net.members[m].decided and net.members[m].decided[0] >= 1 for m in ("a2", "a3"))
+    assert len(net.bundles(liars=("a1",))) == 1
+
+
+@pytest.mark.parametrize("broadcast", [False, True])
+@pytest.mark.parametrize("seed", range(20))
+def test_a_decision_hidden_from_the_view_change_is_carried(seed, broadcast):
+    """As above, but a2 is prepared before it sees the second header, so a4 decides in view 0 alone. a2's
+    certificate is among any 2f + 1 reports, or a4's is: the others decide the same bundle in view 1."""
+    net, first, _ = hidden_vote_attack(broadcast, seed, stall=True)
+    assert net.members["a4"].decided[:2] == (0, first)
+    assert all(net.members[m].decided and net.members[m].decided[0] >= 1 for m in ("a2", "a3"))
+    assert net.bundles(liars=("a1",)) == {first}
+    assert any(d["carried"] for _, _, d in net.logged("new_view"))
 
 
 @pytest.mark.parametrize("broadcast", [False, True])
