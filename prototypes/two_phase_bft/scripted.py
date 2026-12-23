@@ -1,5 +1,5 @@
 """n=4, f=1; a1 (primary) is the only liar, signs only as itself; links into/out of a4 are slow (asynchrony) after view 0.
-Argument: a tree of b8590b6 with two_phase.patch applied. Also variants of the view-change rule."""
+Argument: a tree of 321e826 with two_phase.patch applied. Also variants of the view-change rule."""
 import sys, itertools, random
 R = sys.argv[1]; sys.path[:0] = [R + "/src", R + "/tests"]          # a tree with two_phase.patch applied
 import test_bft_protocol as T

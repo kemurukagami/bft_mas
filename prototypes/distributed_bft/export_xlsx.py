@@ -298,7 +298,7 @@ rowsN = [("Machines", "Orchestrator 192.0.2.10:7400; a1 192.0.2.11:7401 (primary
          ("Network", "Real, no added delay. Ping from the orchestrator: a1 0.14, a2 0.14, a3 0.21, a4 0.16 ms round trip on average (3 pings each, 2026-11-29)."),
          ("Region in the scenario", "A single placeholder region with a 1 ms link. The planner uses it for cost and latency; it never delays a message."),
          ("Regional latency", "Not simulated. Options: added delay with tc netem (needs sudo on the machines), delay added in the harness, or machines in other regions."),
-         ("Protocol", "The package's Node, Orchestrator and bft.Member (commit b8590b6), n = 4, f = 1. 'Broadcast' is the variant with rankings to every member."),
+         ("Protocol", "The package's Node, Orchestrator and bft.Member (commit 321e826), n = 4, f = 1. 'Broadcast' is the variant with rankings to every member."),
          ("Inputs", "E1 run run-mixed-gsm8k-v2, 'mixed' composition, seats 0-3: 100 GSM8K problems, each with four models' recorded answers and rankings. Problem 1 (gsm8k-0000) is the check run."),
          ("Timing hooks", "Added about 2 ms to a 23-25 ms run on one machine."),
          ("Clocks", "Orchestrator about 51 s slow; latency uses only the orchestrator's clock, so this does not affect it. The batch deadline was set to 120 s to allow for the clock gap."),

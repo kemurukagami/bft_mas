@@ -308,7 +308,7 @@ timeout 300 conda run -n bft-mas python prototypes/literature/lit_review_r2.py /
 ## `two_phase_bft/`
 
 X46 (DESIGN.md §7; DECISIONS DEC-161, DEC-162): the two-phase BFT protocol that was built and
-reverted, and the attacks on it. `two_phase.patch` applies to `b8590b6` (`src/` and `tests/`).
+reverted, and the attacks on it. `two_phase.patch` applies to `321e826` (`src/` and `tests/`).
 The scripts take the root of a source tree, so that the same attack runs on both protocols.
 
 | Script | What |
@@ -321,7 +321,7 @@ The scripts take the root of a source tree, so that the same attack runs on both
 
 ```bash
 mkdir /tmp/two /tmp/three
-git archive b8590b6 src tests examples pyproject.toml | tee >(tar -x -C /tmp/two) | tar -x -C /tmp/three
+git archive 321e826 src tests examples pyproject.toml | tee >(tar -x -C /tmp/two) | tar -x -C /tmp/three
 (cd /tmp/two && git init -q . && git apply "$OLDPWD/prototypes/two_phase_bft/two_phase.patch")
 timeout 290 conda run -n bft-mas python -I prototypes/two_phase_bft/random_schedules.py /tmp/two 3000 1
 timeout 290 conda run -n bft-mas python -I prototypes/two_phase_bft/random_schedules.py /tmp/three 3000 1

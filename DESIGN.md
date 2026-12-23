@@ -2395,7 +2395,7 @@ strategies):
   place of 50%). `compare_broadcast.py` takes exactly `bft.csv` and its parts.
 
 **Two-phase BFT** (X46, DECISIONS DEC-161, DEC-162; `prototypes/two_phase_bft/`, 2026-11-28, no model calls). DEC-161's
-two-phase protocol, kept there as `two_phase.patch` against `b8590b6`: the primary sends its bundle, every member that
+two-phase protocol, kept there as `two_phase.patch` against `321e826`: the primary sends its bundle, every member that
 finds it valid commits to every member with the primary's header, and `2f + 1` commits decide; a member's view change
 carries the bundle it committed to with whatever commits it holds. Liars sign only as themselves, at most `f` of them.
 
@@ -2408,7 +2408,7 @@ carries the bundle it committed to with whatever commits it holds. Liars sign on
   members split in 86 / 86 runs as built (30 / 30 with different results), 200 / 200 when only `2f + 1` locks are carried
   (the draft's text then; 93 / 93), and 86 / 0 when the certificate with the most commits wins.
 - **Randomized** (`random_schedules.py`): split in 307 of 3,000 runs at `f = 1` (136 different results) and 23 of 800 at
-  `f = 2` (9); the three-phase code of `b8590b6` under the same liars and delays in 0 and 0.
+  `f = 2` (9); the three-phase code of `321e826` under the same liars and delays in 0 and 0.
 - **Any rule** (`view_change_rules.py`): every vote of the honest members, every set of `n − f` reports and every lie
   about one's vote, for the first view change after an equivocating primary. With the primary's report counted, some
   reports fit both decisions at `n = 4`, `7`, `9` (`f = 2`) and `10`; without it none at `n = 4` and `n = 9`, 120 of 192
