@@ -73,8 +73,9 @@ pytest is configured in `pyproject.toml` (`testpaths = tests`, `pythonpath = src
 `artifacts/flowreport/`, the flow-versus-planner results report, tracked on the branch
 `protocols` (DEC-104) without its `lib/` folder: reinstall that with
 `conda run -n bft-mas python -m pip install --target artifacts/flowreport/lib ortools==9.15.6755`
-before running its scripts. DESIGN.md, DECISIONS.md, this file, `prototypes/` and
-`Multi_Agent_Framework/slides/` are tracked there too, although `.gitignore` names them.
+before running its scripts. DESIGN.md, DECISIONS.md, this file and `prototypes/` are
+tracked there too, although `.gitignore` names them. `Multi_Agent_Framework/` is not tracked
+(untracked on 2026-12-23, DEC-207; earlier commits still hold it).
 
 Dependencies are exact-pinned (`pyscipopt==6.1.0`, `numpy==2.5.3`, `geographiclib==2.1`,
 `cryptography==50.0.2`, `pytest==9.0.2`)
